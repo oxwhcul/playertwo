@@ -39,7 +39,7 @@ final class CompanionCommand {
                             String text = com.mojang.brigadier.arguments.StringArgumentType.getString(c, "text");
                             CompanionEntity target = src.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp
                                     ? CompanionChat.companionOf(sp).orElse(null)
-                                    : src.getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().findFirst().orElse(null);
+                                    : nearest(src);
                             String reply = CompanionChat.apply(target, text, m -> src.sendSuccess(() -> Component.literal(m), false));
                             src.sendSuccess(() -> Component.literal(reply == null ? "ok" : reply), false);
                             return 1;
@@ -50,7 +50,7 @@ final class CompanionCommand {
                                     var src = c.getSource();
                                     var id = ResourceLocationArgument.getId(c, "item");
                                     var item = BuiltInRegistries.ITEM.get(id);
-                                    var target = src.getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().findFirst().orElse(null);
+                                    var target = nearest(src);
                                     if (target == null || !BuiltInRegistries.ITEM.containsKey(id)) { src.sendFailure(Component.literal("No companion or unknown item.")); return 0; }
                                     int n = IntegerArgumentType.getInteger(c, "count");
                                     for (int left = n; left > 0; ) { int chunk = Math.min(left, new ItemStack(item).getMaxStackSize()); target.inventory.addItem(new ItemStack(item, chunk)); left -= chunk; }
@@ -59,7 +59,7 @@ final class CompanionCommand {
                                 }))))
                 .then(Commands.literal("flatten").requires(src -> src.hasPermission(2))
                         .then(Commands.argument("level", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
-                            var target = c.getSource().getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().findFirst().orElse(null);
+                            var target = nearest(c.getSource());
                             if (target == null) { c.getSource().sendFailure(Component.literal("No companion.")); return 0; }
                             target.body().flattenAt(net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "level"));
                             target.brain().setGoal(new dev.playertwo.core.brain.Goal.Flatten());
@@ -132,6 +132,12 @@ final class CompanionCommand {
                     .then(Commands.literal("list").executes(c -> { c.getSource().sendSuccess(() -> Component.literal(l.name() + ": " + l.set()), false); return 1; })));
         }
         return root;
+    }
+
+    /** The companion closest to where the command was run from, so /execute positioned picks one among several. */
+    private static CompanionEntity nearest(CommandSourceStack src) {
+        return src.getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().map(e -> (CompanionEntity) e)
+                .min(Comparator.comparingDouble(e -> e.position().distanceToSqr(src.getPosition()))).orElse(null);
     }
 
     private static int plan(CommandSourceStack src, String item, int count) {
