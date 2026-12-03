@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Targeted in-game scenarios on a superflat world: each builds a small arena, spawns a companion in it and checks one behaviour.
+Pass/fail and time-to-pass double as benchmarks.   usage: scenarios.py <gradle-module> [gradle flags...]"""
+import os, re, subprocess, sys, threading, time, pathlib
+
+MOD, FLAGS = sys.argv[1], sys.argv[2:]
+ROOT = pathlib.Path.cwd(); OUT = ROOT / "ci-out"; OUT.mkdir(exist_ok=True)
+RUN = ROOT / MOD / "run"; RUN.mkdir(parents=True, exist_ok=True)
+subprocess.run(["rm", "-rf", str(RUN / "world"), str(RUN / "config" / "playertwo")])
+(RUN / "eula.txt").write_text("eula=true\n")
+(RUN / "server.properties").write_text("level-type=minecraft\\:flat\nonline-mode=false\nspawn-protection=0\ndifficulty=peaceful\ngenerate-structures=false\n")
+
+lines = []
+proc = subprocess.Popen(["sh", "./gradlew", "--no-daemon", "--console=plain", *FLAGS, f":{MOD}:runServer"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+def pump():
+    with open(OUT / f"scenarios-{MOD}.log", "w") as f:
+        for line in proc.stdout:
+            lines.append(line); f.write(line); f.flush()
+threading.Thread(target=pump, daemon=True).start()
+
+def send(cmd, pause=0.5):
+    proc.stdin.write(cmd + "\n"); proc.stdin.flush(); time.sleep(pause)
+
+def wait_for(pattern, secs, start=0):
+    end = time.time() + secs
+    while time.time() < end and proc.poll() is None:
+        if any(re.search(pattern, l) for l in lines[start:]): return True
+        time.sleep(1)
+    return False
+
+def status():
+    mark = len(lines); send("companion status", 1.5)
+    for l in reversed(lines[mark:]):
+        m = re.search(r"@ (-?\d+), (-?\d+), (-?\d+) goal=.*? inv=\{([^}]*)\}", l)
+        if m:
+            inv = dict((k, int(v)) for k, v in (p.split("=") for p in m[4].split(", ") if p))
+            return int(m[2]), inv
+    return None, {}
+
+# Each arena starts at x=ox. Flat ground: the top block is y=-61, so a companion on it stands at y=-60.
+def shaft(ox, blocks):
+    cmds = [f"fill {ox} -60 0 {ox+10} -53 10 minecraft:dirt", f"fill {ox+5} -59 5 {ox+5} -53 5 minecraft:air"]
+    gear = ["companion give minecraft:dirt 12"] if blocks else []
+    return cmds, (ox + 5, -59, 5), gear, "get 1 oak log", lambda y, inv, log: y is not None and y >= -52
+
+def tree(ox):
+    cmds = [f"fill {ox+4} -55 4 {ox+6} -53 6 minecraft:oak_leaves[persistent=true]", f"fill {ox+5} -60 5 {ox+5} -54 5 minecraft:oak_log"]
+    return cmds, (ox + 1, -60, 5), ["companion give minecraft:dirt 12"], "get 7 oak log", lambda y, inv, log: inv.get("minecraft:oak_log", 0) >= 7
+
+def stone(ox):
+    cmds = [f"fill {ox} -60 0 {ox+12} -55 12 minecraft:stone", f"fill {ox} -54 0 {ox+12} -53 12 minecraft:dirt"]
+    return cmds, (ox + 6, -52, 6), ["companion give minecraft:wooden_pickaxe 1"], "get 8 cobblestone", lambda y, inv, log: inv.get("minecraft:cobblestone", 0) >= 8
+
+def unload(ox):
+    cmds = [f"setblock {ox+8} -60 5 minecraft:chest"]
+    return cmds, (ox + 1, -60, 5), ["companion give minecraft:cobblestone 100", "companion give minecraft:oak_log 10"], "unload", lambda y, inv, log: "Unloaded." in log
+
+SCENARIOS = [("climb out of a shaft with blocks", 90, lambda ox: shaft(ox, True)),
+             ("dig out of a shaft empty-handed", 150, lambda ox: shaft(ox, False)),
+             ("fell a 7-log tree", 150, tree),
+             ("dig down to 8 cobblestone", 180, stone),
+             ("unload into a chest", 90, unload)]
+
+results = []
+try:
+    if not wait_for(r"Done \(", 1500): sys.exit("server never started")
+    for c in ("gamerule doDaylightCycle false", "gamerule doMobSpawning false", "companion debug on"): send(c)
+    for i, (name, limit, build) in enumerate(SCENARIOS):
+        ox = i * 64
+        cmds, pos, gear, order, passed = build(ox)
+        send("kill @e[type=playertwo:companion]", 2); send(f"forceload add {ox-16} -16 {ox+31} 31", 5)
+        for c in cmds: send(c)
+        mark = len(lines)
+        send("execute positioned %d %d %d run companion spawn" % pos, 2)
+        for c in gear: send(c)
+        send("companion tell " + order)
+        t0, ok, y, inv = time.time(), False, None, {}
+        while time.time() - t0 < limit and proc.poll() is None and not ok:
+            time.sleep(3)
+            y, inv = status()
+            ok = passed(y, inv, "".join(lines[mark:]))
+        results.append((name, ok, int(time.time() - t0), limit, f"y={y} inv={inv}"))
+        print("SCENARIO", name, "PASS" if ok else "FAIL", results[-1][2], "s", flush=True)
+    send("stop")
+    proc.wait(timeout=120)
+finally:
+    if proc.poll() is None: proc.kill()
+    table = [f"### {MOD}", "", "| scenario | result | seconds | limit | end state |", "|---|---|---|---|---|"]
+    table += [f"| {n} | {'pass' if ok else 'FAIL'} | {s} | {l} | {'' if ok else st} |" for n, ok, s, l, st in results]
+    text = "\n".join(table) + "\n"
+    (OUT / f"scenarios-{MOD}.md").write_text(text)
+    if os.environ.get("GITHUB_STEP_SUMMARY"): open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text)
+    print(text)
+sys.exit(0 if len(results) == len(SCENARIOS) and all(r[1] for r in results) else 1)

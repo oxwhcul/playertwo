@@ -4,6 +4,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import dev.playertwo.core.plan.*;
 import java.util.*;
+import net.minecraft.core.BlockPos;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.ResourceLocationArgument;
@@ -27,7 +28,7 @@ final class CompanionCommand {
                 .then(Commands.literal("spawn").executes(c -> {
                     var src = c.getSource();
                     var owner = src.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp ? sp : null;
-                    var pos = owner != null ? owner.blockPosition() : src.getLevel().getSharedSpawnPos();
+                    var pos = owner != null ? owner.blockPosition() : BlockPos.containing(src.getPosition()); // console: world spawn, or wherever /execute positioned says
                     var e = CompanionSpawner.spawn(src.getLevel(), pos, owner);
                     src.sendSuccess(() -> Component.literal(e == null ? "Couldn't spawn." : "Spawned at " + pos.toShortString()), false);
                     return e == null ? 0 : 1;

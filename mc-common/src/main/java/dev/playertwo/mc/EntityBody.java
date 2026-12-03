@@ -505,16 +505,24 @@ final class EntityBody implements Body {
 
     private boolean escaping;
 
-    /** At least this many blocks below the ground surface at our own column (an open shaft counts: the pathfinder can't climb out of it). */
-    private boolean below(int depth) {
-        return me.getBlockY() <= level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, me.getBlockX(), me.getBlockZ()) - depth;
+    /** Ground level around us: the median of the eight neighbouring columns, so our own open shaft or one adjacent trunk doesn't fool it. */
+    private int surfaceAround() {
+        int[] h = new int[8];
+        int i = 0;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) if (dx != 0 || dz != 0)
+            h[i++] = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, me.getBlockX() + dx, me.getBlockZ() + dz);
+        Arrays.sort(h);
+        return h[4];
     }
+
+    /** At least this many blocks below the surrounding ground (an open shaft counts: the pathfinder can't climb out of it). */
+    private boolean below(int depth) { return me.getBlockY() <= surfaceAround() - depth; }
 
     /** Head for the open sky the way a player would: pillar up on blocks if we have any, otherwise dig a staircase up. True while still below ground. */
     private boolean ascend() {
         BlockPos p = me.blockPosition();
-        int surface = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, p.getX(), p.getZ());
-        if (p.getY() >= surface - 1) { escaping = false; pillarBase = null; detour = null; return false; }
+        int surface = surfaceAround();
+        if (p.getY() >= surface) { escaping = false; pillarBase = null; detour = null; return false; }
         if (detour != null && !level().getBlockState(detour).isAir()) { if (mineCell(detour)) detour = null; return true; } // the roof the pillar is rising into
         detour = null;
         if (scaffoldItem() != null) { if (climbToward(new BlockPos(p.getX(), surface + 3, p.getZ()))) return true; }

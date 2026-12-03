@@ -1,6 +1,6 @@
 name: ci
-# Public repo, standard runners, no secrets. Every push to dev builds all loaders, runs the unit tests and a headless
-# live test, then publishes the jars as a pre-release. Nothing is deployed anywhere.
+# Public repo, standard runners, no secrets. Every push to dev builds all loaders, runs the unit tests, targeted in-game
+# scenarios and a headless play-through, then publishes the jars as a pre-release. Nothing is deployed anywhere.
 on:
   push:
     branches: [dev]
@@ -8,14 +8,11 @@ on:
     inputs:
       minutes:
         description: "Minutes the companion works on its own in each live test"
-        default: "15"
+        default: "10"
       release:
         description: "Publish the jars as a pre-release even though this isn't a push to dev"
         type: boolean
         default: false
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -25,10 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        module: [fabric-1.21.1, neoforge-1.21.1, fabric-1.20.1, forge-1.20.1]
+        kind: [scenarios, live]
         include:
-          - { module: fabric-1.21.1, flags: "" }
-          - { module: neoforge-1.21.1, flags: "" }
-          - { module: fabric-1.20.1, flags: "" }
           - { module: forge-1.20.1, flags: "-PwithForge" }
     steps:
       - uses: actions/checkout@v4
@@ -41,12 +37,16 @@ jobs:
             ~/.gradle/loom-cache
           key: gradle-${{ matrix.module }}-${{ hashFiles('**/*.gradle', 'gradle.properties') }}
           restore-keys: gradle-${{ matrix.module }}-
-      - run: sh ./gradlew --no-daemon --console=plain ${{ matrix.flags }} :core:test :${{ matrix.module }}:build
-      - run: tools/ci/live_test.sh ${{ matrix.module }} ${{ inputs.minutes || '15' }} ${{ matrix.flags }}
+      - if: matrix.kind == 'scenarios'
+        run: tools/ci/scenarios.py ${{ matrix.module }} ${{ matrix.flags }}
+      - if: matrix.kind == 'live'
+        run: sh ./gradlew --no-daemon --console=plain ${{ matrix.flags }} :core:test :${{ matrix.module }}:build
+      - if: matrix.kind == 'live'
+        run: tools/ci/live_test.sh ${{ matrix.module }} ${{ inputs.minutes || '10' }} ${{ matrix.flags }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.module }}
+          name: ${{ matrix.module }}-${{ matrix.kind }}
           retention-days: 7
           path: |
             ci-out/
