@@ -43,5 +43,15 @@
         "create:red_sand_paper"
       ]
     }
-  }
+  },
+  "refuel": [
+    {
+      "block": "create:blaze_burner",
+      "how": "use",
+      "fuel": [
+        "minecraft:coal",
+        "minecraft:charcoal"
+      ]
+    }
+  ]
 }

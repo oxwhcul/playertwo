@@ -12,17 +12,19 @@ import java.util.List;
  *   <li>{@code MACHINE}: a station somebody has already built and powered (rotation, energy, mana): insert, wait, collect.
  *       Never crafted or placed by the companion.</li>
  *   <li>{@code DROP}: like MACHINE, but the inputs are thrown onto the standing station (apothecary, mana pool, altar).</li>
+ *       With {@code requires} (a wand), the last input is thrown after a pause and the station is clicked with that tool until it takes.</li>
+ *   <li>{@code TRANSFORM}: set the input down as blocks around a standing station that changes them over time (pure daisy).</li>
  *   <li>{@code APPLY}: place the first input as a block and right-click it with the second.</li>
  *   <li>{@code POLISH}: hold a {@code requires} tool in one hand and the input in the other, and use it.</li>
  *   <li>{@code UNSUPPORTED}: planner ignores recipes of this type.</li>
  * </ul>
  */
 public record RecipeSupport(Mode mode, String station, double cost, List<String> fuel, List<String> requires) {
-    public enum Mode { HAND, STATION, STATION_TOOL, MACHINE, DROP, APPLY, POLISH, UNSUPPORTED }
+    public enum Mode { HAND, STATION, STATION_TOOL, MACHINE, DROP, TRANSFORM, APPLY, POLISH, UNSUPPORTED }
     public static final RecipeSupport UNSUPPORTED = new RecipeSupport(Mode.UNSUPPORTED, null, Double.MAX_VALUE, List.of(), List.of());
     public RecipeSupport(Mode mode, String station, double cost) { this(mode, station, cost, List.of(), List.of()); }
     public RecipeSupport(Mode mode, String station, double cost, List<String> fuel) { this(mode, station, cost, fuel, List.of()); }
     /** The station must already be standing in the world. */
-    public boolean standingOnly() { return mode == Mode.MACHINE || mode == Mode.DROP; }
+    public boolean standingOnly() { return mode == Mode.MACHINE || mode == Mode.DROP || mode == Mode.TRANSFORM; }
     public boolean supported() { return mode != Mode.UNSUPPORTED; }
 }

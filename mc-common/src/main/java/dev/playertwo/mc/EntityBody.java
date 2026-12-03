@@ -1151,6 +1151,7 @@ final class EntityBody implements Body {
             case HAND: return handCraft(recipe, runs) ? Status.SUCCESS : Status.FAILED;
             case STATION: case STATION_TOOL: case MACHINE: return stationCraft(recipe, runs, support);
             case DROP: return dropCraft(recipe, runs, support);
+            case TRANSFORM: return transformCraft(recipe, runs, support);
             case APPLY: return applyCraft(recipe, runs);
             case POLISH: return polishCraft(recipe, runs, support);
             default:
@@ -1314,11 +1315,15 @@ final class EntityBody implements Body {
             Map<String, Integer> use = chooseInputs(r, 1);
             if (use == null) return Status.FAILED;
             dropKey = key; dropWait = 0; produced = 0; thrown.clear(); toThrow.clear();
+            // A petal apothecary only works filled with water.
+            if (sup.station().contains("apothecary") && count("minecraft:water_bucket") > 0) useOn(at, "minecraft:water_bucket");
             // the adapter's extra inputs (listed last) must land last
             for (var in : r.inputs()) for (String a : in.alternatives()) if (use.getOrDefault(a, 0) > 0) { for (int i = 0; i < in.count(); i++) toThrow.add(a); break; }
         }
+        station = at; lastStationTick = me.tickCount; // waiting on a station isn't being stuck
+        boolean finisher = !sup.requires().isEmpty(); // a wand click ends it; its reagent goes in after a pause
         if (!toThrow.isEmpty()) {
-            if (me.tickCount % 10 != 0) return Status.RUNNING;
+            if (me.tickCount % 10 != 0 || finisher && toThrow.size() == 1 && ++dropWait < 20) return Status.RUNNING;
             String id = toThrow.poll();
             if (count(id) == 0) { dropKey = null; return Status.FAILED; }
             removeItems(id, 1);
@@ -1329,6 +1334,8 @@ final class EntityBody implements Body {
             me.swing(InteractionHand.MAIN_HAND);
             return Status.RUNNING;
         }
+        // We can't tell how much mana it holds, so just keep trying the wand now and then.
+        if (finisher && me.tickCount % 40 == 0) sup.requires().stream().filter(w -> count(w) > 0).findFirst().ifPresent(w -> useOn(at, w));
         var box = new net.minecraft.world.phys.AABB(at).inflate(3.0);
         for (ItemEntity ie : level().getEntitiesOfClass(ItemEntity.class, box, e -> e.isAlive() && e.getItem().is(itemOf(r.output())) && !thrown.contains(e))) {
             produced += ie.getItem().getCount();
@@ -1339,11 +1346,104 @@ final class EntityBody implements Body {
             dropKey = null;
             return count(r.output()) >= r.outputCount() * runs ? Status.SUCCESS : Status.RUNNING; // next run
         }
-        if (++dropWait > 20 * 60) {
+        if (++dropWait > 20 * 90) {
             thrown.forEach(e -> { if (e.isAlive()) e.setPickUpDelay(0); });
             dropKey = null;
             return Status.FAILED;
         }
+        return Status.RUNNING;
+    }
+
+    /** Right-click a block with one of the carried item; whatever the hand holds afterwards (an emptied bucket) comes back to us. */
+    private void useOn(BlockPos at, String item) {
+        ServerPlayer fake = Platform.fakePlayer(level());
+        fake.setPos(me.getX(), me.getY(), me.getZ());
+        ItemStack hand = new ItemStack(itemOf(item));
+        fake.setItemInHand(InteractionHand.MAIN_HAND, hand);
+        fake.gameMode.useItemOn(fake, level(), hand, InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(Vec3.atCenterOf(at).add(0, 0.5, 0), net.minecraft.core.Direction.UP, at, false));
+        me.swing(InteractionHand.MAIN_HAND);
+        ItemStack after = fake.getItemInHand(InteractionHand.MAIN_HAND);
+        fake.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        if (after.isEmpty() || !idOf(after).equals(item)) { removeItems(item, 1); if (!after.isEmpty()) giveItem(idOf(after), after.getCount()); }
+    }
+
+    private final List<BlockPos> transforming = new ArrayList<>();
+    private int transformWait;
+
+    /** Set blocks down around the station, wait for them to change, take them back. */
+    private Status transformCraft(Recipe r, int runs, RecipeSupport sup) {
+        BlockPos at = findBlock(BuiltInRegistries.BLOCK.get(Compat.id(sup.station())));
+        if (at == null) return Status.FAILED;
+        if (!walkTo(at)) return Status.RUNNING;
+        station = at; lastStationTick = me.tickCount;
+        transforming.removeIf(p -> level().getBlockState(p).isAir());
+        for (BlockPos p : transforming) {
+            if (!BuiltInRegistries.BLOCK.getKey(level().getBlockState(p).getBlock()).toString().equals(r.output())) continue;
+            level().destroyBlock(p, false);
+            giveItem(r.output(), 1);
+            transforming.remove(p);
+            transformWait = 0;
+            return count(r.output()) >= runs ? Status.SUCCESS : Status.RUNNING;
+        }
+        if (count(r.output()) >= runs) return Status.SUCCESS;
+        if (me.tickCount % 10 == 0 && count(r.output()) + transforming.size() < runs) {
+            Map<String, Integer> use = chooseInputs(r, 1);
+            String id = use == null ? null : use.keySet().iterator().next();
+            if (id != null && itemOf(id) instanceof net.minecraft.world.item.BlockItem bi) {
+                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos p = at.offset(dx, 0, dz);
+                    if (p.equals(at) || !level().getBlockState(p).isAir() || p.equals(me.blockPosition())) continue;
+                    level().setBlock(p, bi.getBlock().defaultBlockState(), 3);
+                    removeItems(id, 1);
+                    transforming.add(p.immutable());
+                    return Status.RUNNING;
+                }
+            } else if (transforming.isEmpty()) return Status.FAILED;
+        }
+        if (++transformWait > 20 * 240) { transforming.forEach(p -> level().destroyBlock(p, true)); transforming.clear(); return Status.FAILED; }
+        return Status.RUNNING;
+    }
+
+    // ---- refuelling -----------------------------------------------------------------------
+
+    private final Deque<Map.Entry<BlockPos, dev.playertwo.core.adapter.AdapterRegistry.Refuel>> burners = new ArrayDeque<>();
+    private boolean refuelling;
+    private int fed;
+
+    @Override
+    public Status refuel() {
+        if (stuckAbort() && !burners.isEmpty()) burners.poll(); // can't get to this one
+        if (!refuelling) {
+            refuelling = true; fed = 0; burners.clear();
+            Map<Block, dev.playertwo.core.adapter.AdapterRegistry.Refuel> known = new HashMap<>();
+            for (var f : KnowledgeLoader.ADAPTERS.refuels()) if (BuiltInRegistries.BLOCK.containsKey(Compat.id(f.block()))) known.put(BuiltInRegistries.BLOCK.get(Compat.id(f.block())), f);
+            BlockPos c = me.blockPosition();
+            if (!known.isEmpty()) for (BlockPos p : BlockPos.betweenClosed(c.offset(-16, -5, -16), c.offset(16, 6, 16))) {
+                var f = known.get(level().getBlockState(p).getBlock());
+                if (f != null && visible(p)) burners.add(Map.entry(p.immutable(), f));
+            }
+        }
+        var next = burners.peek();
+        if (next == null) { refuelling = false; return fed > 0 ? Status.SUCCESS : Status.FAILED; }
+        if (!walkTo(next.getKey())) return Status.RUNNING;
+        var f = next.getValue();
+        String fuel = f.fuel().stream().filter(i -> count(i) > 0 && PrefsStore.PREFS.allowed(i)).findFirst().orElse(null);
+        burners.poll();
+        if (fuel == null) return Status.RUNNING;
+        BlockPos at = next.getKey();
+        int before = count(fuel);
+        switch (f.how()) {
+            case "insert" -> removeItems(fuel, Platform.insert(level(), at, new ItemStack(itemOf(fuel), Math.min(16, before))));
+            case "use" -> useOn(at, fuel);
+            default -> { // drop one beside it
+                removeItems(fuel, 1);
+                ItemEntity ie = new ItemEntity(level(), at.getX() + 0.5, at.getY() + 0.5, at.getZ() + 0.5, new ItemStack(itemOf(fuel), 1), 0, 0, 0);
+                ie.setPickUpDelay(200);
+                level().addFreshEntity(ie);
+            }
+        }
+        if (count(fuel) < before) fed++;
         return Status.RUNNING;
     }
 

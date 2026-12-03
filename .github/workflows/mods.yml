@@ -3,10 +3,13 @@ name: mods
 on:
   push:
     branches: [main, dev, "feat/**", "fix/**", "ci/**", "perf/**", "chore/**"]
-    paths: ["tools/ci/mods_test.sh", ".github/workflows/mods.yml", "core/src/main/resources/playertwo/adapters/**"]
+    paths: ["tools/ci/mods_test.sh", "tools/ci/scenarios.py", ".github/workflows/mods.yml", "core/src/main/**", "mc-common/**", "platform-fabric/**"]
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
 jobs:
   discover:
     runs-on: ubuntu-latest
@@ -21,17 +24,27 @@ jobs:
           - { mc: "1.21.1", mods: "techreborn" }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - id: tested
+        run: |
+          tools/ci/tested.sh mods-${{ matrix.mc }}-${{ matrix.mods }} core mc-common compat-${{ matrix.mc }} platform-fabric fabric-${{ matrix.mc }} \
+            gradle gradlew settings.gradle build.gradle gradle.properties tools/ci/mods_test.sh tools/ci/scenarios.py tools/ci/tested.sh tools/dev .github/workflows/mods.yml
+      - if: steps.tested.outputs.skip != 'true'
+        uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "25" }
-      - uses: actions/cache@v4
+      - if: steps.tested.outputs.skip != 'true'
+        uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/loom-cache
           key: gradle-fabric-${{ matrix.mc }}-${{ hashFiles('**/*.gradle', 'gradle.properties') }}
           restore-keys: gradle-fabric-${{ matrix.mc }}-
-      - run: tools/ci/mods_test.sh ${{ matrix.mc }} ${{ matrix.mods }}
-      - if: always()
+      - if: steps.tested.outputs.skip != 'true'
+        run: tools/ci/mods_test.sh ${{ matrix.mc }} ${{ matrix.mods }} && echo ok > passed.txt
+      - if: success() && steps.tested.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ steps.tested.outputs.key }}", retention-days: 30, path: passed.txt }
+      - if: always() && steps.tested.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: mods-${{ matrix.mc }}-${{ matrix.mods }}

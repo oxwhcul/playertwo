@@ -51,6 +51,11 @@ public final class KnowledgeLoader {
         registerTools();
         registerPriors();
         Set<String> uncovered = ADAPTERS.uncovered(SEEN_TYPES);
+        for (var f : ADAPTERS.refuels()) {
+            String ns = f.block().substring(0, f.block().indexOf(':'));
+            if (ADAPTERS.mods().contains(ns) && BuiltInRegistries.ITEM.keySet().stream().anyMatch(i -> i.getNamespace().equals(ns))
+                    && !BuiltInRegistries.BLOCK.containsKey(Compat.id(f.block()))) LOG.warn("Adapter station missing: {} for refuelling", f.block());
+        }
         for (String type : SEEN_TYPES) {
             var sup = ADAPTERS.supportFor(type);
             if (sup.station() != null && !BuiltInRegistries.BLOCK.containsKey(Compat.id(sup.station()))) LOG.warn("Adapter station missing: {} for {}", sup.station(), type);
@@ -72,7 +77,13 @@ public final class KnowledgeLoader {
     private static String id(ItemStack s) { return BuiltInRegistries.ITEM.getKey(s.getItem()).toString(); }
 
     private static void loadRecipes(MinecraftServer server) {
+        for (Recipe r : ADAPTERS.declaredRecipes()) {
+            if (!BuiltInRegistries.ITEM.containsKey(Compat.id(r.output()))) continue; // that mod isn't installed
+            SEEN_TYPES.add(r.type());
+            KNOWLEDGE.addRecipe(r);
+        }
         for (RecipeEntry h : Compat.recipes(server)) {
+            if (BuiltInRegistries.RECIPE_TYPE.getKey(h.recipe().getType()).toString().equals("botania:pure_daisy")) continue; // declared by the pack instead
             try {
                 var recipe = h.recipe();
                 String type = BuiltInRegistries.RECIPE_TYPE.getKey(recipe.getType()).toString();

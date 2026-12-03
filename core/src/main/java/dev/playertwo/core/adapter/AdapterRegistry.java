@@ -22,6 +22,16 @@ public final class AdapterRegistry {
     private final Set<String> naturalBlocks = new HashSet<>();
     private final Set<String> loadedMods = new TreeSet<>();
     private final Map<String, List<String>> extraInputs = new HashMap<>();
+    private final List<dev.playertwo.core.knowledge.Recipe> declared = new ArrayList<>();
+    private final List<Refuel> refuels = new ArrayList<>();
+
+    /** A block that burns fuel, and how it takes it: {@code insert} into its storage, {@code use} (right-click) or {@code drop} nearby. */
+    public record Refuel(String block, String how, List<String> fuel) {}
+
+    /** Processes the game's recipe manager doesn't describe usably, written out in the pack. */
+    public List<dev.playertwo.core.knowledge.Recipe> declaredRecipes() { return declared; }
+
+    public List<Refuel> refuels() { return refuels; }
     private final List<dev.playertwo.core.knowledge.Source> extraSourceList = new ArrayList<>();
     private final List<String> extraSourceItems = new ArrayList<>();
 
@@ -40,6 +50,25 @@ public final class AdapterRegistry {
                 if (t.has("requires")) t.getAsJsonArray("requires").forEach(f -> requires.add(f.getAsString()));
                 if (t.has("extra")) { List<String> x = new ArrayList<>(); t.getAsJsonArray("extra").forEach(f -> x.add(f.getAsString())); extraInputs.put(e.getKey(), x); }
                 types.put(e.getKey(), new RecipeSupport(mode, station, cost, List.copyOf(fuel), List.copyOf(requires)));
+            }
+        }
+        if (o.has("recipes")) {
+            for (JsonElement el : o.getAsJsonArray("recipes")) {
+                JsonObject x = el.getAsJsonObject();
+                List<String> in = new ArrayList<>();
+                x.getAsJsonArray("input").forEach(f -> in.add(f.getAsString()));
+                declared.removeIf(r -> r.id().equals(x.get("id").getAsString())); // packs are re-read on /reload
+                declared.add(new dev.playertwo.core.knowledge.Recipe(x.get("id").getAsString(), x.get("type").getAsString(),
+                        List.of(new dev.playertwo.core.knowledge.Ingredient(List.copyOf(in), 1)), x.get("output").getAsString(), 1));
+            }
+        }
+        if (o.has("refuel")) {
+            for (JsonElement el : o.getAsJsonArray("refuel")) {
+                JsonObject x = el.getAsJsonObject();
+                List<String> fuel = new ArrayList<>();
+                x.getAsJsonArray("fuel").forEach(f -> fuel.add(f.getAsString()));
+                refuels.removeIf(r -> r.block().equals(x.get("block").getAsString()));
+                refuels.add(new Refuel(x.get("block").getAsString(), x.get("how").getAsString(), List.copyOf(fuel)));
             }
         }
         if (o.has("sources")) {

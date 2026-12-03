@@ -23,6 +23,57 @@
       "mode": "drop",
       "station": "botania:alfheim_portal",
       "cost": 6
+    },
+    "botania:runic_altar": {
+      "mode": "drop",
+      "station": "botania:runic_altar",
+      "cost": 10,
+      "extra": [
+        "botania:livingrock"
+      ],
+      "requires": [
+        "botania:twig_wand"
+      ]
+    },
+    "botania:pure_daisy": {
+      "mode": "transform",
+      "station": "botania:pure_daisy",
+      "cost": 8
     }
-  }
+  },
+  "recipes": [
+    {
+      "id": "playertwo:pure_daisy/livingrock",
+      "type": "botania:pure_daisy",
+      "input": [
+        "minecraft:stone"
+      ],
+      "output": "botania:livingrock"
+    },
+    {
+      "id": "playertwo:pure_daisy/livingwood",
+      "type": "botania:pure_daisy",
+      "input": [
+        "minecraft:oak_log",
+        "minecraft:spruce_log",
+        "minecraft:birch_log",
+        "minecraft:jungle_log",
+        "minecraft:acacia_log",
+        "minecraft:dark_oak_log",
+        "minecraft:mangrove_log",
+        "minecraft:cherry_log"
+      ],
+      "output": "botania:livingwood_log"
+    }
+  ],
+  "refuel": [
+    {
+      "block": "botania:endoflame",
+      "how": "drop",
+      "fuel": [
+        "minecraft:coal",
+        "minecraft:charcoal"
+      ]
+    }
+  ]
 }

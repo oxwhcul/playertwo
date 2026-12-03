@@ -63,6 +63,10 @@ public final class Companion {
             else if (st == Status.FAILED) { body.say("I couldn't unload (no container nearby, or it's full)."); start(resume, false); }
         }
         else if (goal instanceof Goal.Stay) body.stay();
+        else if (goal instanceof Goal.Refuel) {
+            Status st = body.refuel();
+            if (st != Status.RUNNING) { body.say(st == Status.SUCCESS ? "Refuelled." : "Nothing here to refuel, or I've no fuel for it."); start(new Goal.Follow(), false); }
+        }
         else if (goal instanceof Goal.Flatten) {
             Status st = body.flatten();
             if (st != Status.RUNNING) { body.say(st == Status.SUCCESS ? "Flattened." : "I couldn't flatten all of it."); start(new Goal.Follow(), false); }

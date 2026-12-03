@@ -91,6 +91,17 @@ class PlannerTest {
     }
 
     @Test
+    void pureDaisyAndRunicAltarComeFromThePack() throws IOException {
+        try (var r = new InputStreamReader(getClass().getResourceAsStream("/playertwo/adapters/botania.json"))) { ad.load(r); }
+        ad.declaredRecipes().forEach(k::addRecipe);
+        var planner = new Planner(k, ad);
+        Plan p = planner.plan("botania:livingrock", 1, Map.of("minecraft:stone", 1), Set.of("botania:pure_daisy"));
+        assertTrue(p.feasible());
+        assertFalse(planner.plan("botania:livingrock", 1, Map.of("minecraft:stone", 1)).feasible(), "no daisy standing");
+        assertEquals(new Goal.Refuel(), new CommandParser(List.of()).parse("refuel the generator").orElseThrow());
+    }
+
+    @Test
     void tagAlternativesPickWhatWeCanGet() {
         k.addRecipe(new Recipe("chest", "minecraft:crafting",
                 List.of(Ingredient.of(8, "minecraft:birch_planks", "minecraft:oak_planks")), "minecraft:chest", 1));

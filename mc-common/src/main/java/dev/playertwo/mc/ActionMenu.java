@@ -21,7 +21,7 @@ import net.minecraft.world.item.Items;
 final class ActionMenu extends ChestMenu {
     private enum Act {
         FOLLOW(Icons.FOLLOW, "Follow"), STAY(Icons.STAY, "Stay"), FARM(Icons.FARM, "Farm"), GET(Icons.GET, "Get"),
-        UNLOAD(Icons.UNLOAD, "Unload"), FLATTEN(0, "Flatten"), PREFS(Icons.PREFS, "Preferences"), SETTINGS(Icons.AUTONOMY, "Settings");
+        UNLOAD(Icons.UNLOAD, "Unload"), FLATTEN(0, "Flatten"), REFUEL(0, "Refuel"), PREFS(Icons.PREFS, "Preferences"), SETTINGS(Icons.AUTONOMY, "Settings");
         final int icon; final String label;
         Act(int icon, String label) { this.icon = icon; this.label = label; }
     }
@@ -67,9 +67,9 @@ final class ActionMenu extends ChestMenu {
             Act a = acts[i];
             boolean active = switch (a) {
                 case FOLLOW -> g instanceof Goal.Follow; case STAY -> g instanceof Goal.Stay; case FARM -> g instanceof Goal.Farm;
-                case UNLOAD -> g instanceof Goal.Unload; case FLATTEN -> g instanceof Goal.Flatten; default -> false;
+                case UNLOAD -> g instanceof Goal.Unload; case FLATTEN -> g instanceof Goal.Flatten; case REFUEL -> g instanceof Goal.Refuel; default -> false;
             };
-            ItemStack icon = a == Act.FLATTEN ? new ItemStack(Items.IRON_SHOVEL) : Icons.stack(a.icon);
+            ItemStack icon = a == Act.FLATTEN ? new ItemStack(Items.IRON_SHOVEL) : a == Act.REFUEL ? new ItemStack(Items.COAL) : Icons.stack(a.icon);
             view.tabs[i] = Compat.named(icon, Component.literal((active ? "> " : "") + a.label));
         }
         broadcastChanges();
@@ -91,6 +91,7 @@ final class ActionMenu extends ChestMenu {
             case FOLLOW -> brain.setGoal(new Goal.Follow());
             case STAY -> brain.setGoal(new Goal.Stay());
             case FARM -> brain.setGoal(new Goal.Farm());
+            case REFUEL -> brain.setGoal(new Goal.Refuel());
             case UNLOAD -> { companion.body().unloadAt(null); brain.setGoal(new Goal.Unload()); } // nearest container
             case FLATTEN -> {
                 companion.awaitMark(sp);

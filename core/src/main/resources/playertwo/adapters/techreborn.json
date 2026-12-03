@@ -95,5 +95,15 @@
         "minecraft:charcoal"
       ]
     }
-  }
+  },
+  "refuel": [
+    {
+      "block": "techreborn:solid_fuel_generator",
+      "how": "insert",
+      "fuel": [
+        "minecraft:coal",
+        "minecraft:charcoal"
+      ]
+    }
+  ]
 }
