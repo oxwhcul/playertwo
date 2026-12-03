@@ -1,0 +1,3 @@
+plugins { id 'fabric-loom' version '1.19.7' }
+ext { mc = '1.21.1'; fapi = '0.116.18+1.21.1'; javaVer = 21; mcRange = '~1.21.1'; compat = 'compat-1.21.1' }
+apply from: '../gradle/fabric-module.gradle'

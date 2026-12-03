@@ -1,0 +1,14 @@
+plugins { id 'java-library' }
+
+// Core is plain Java 17 with no Minecraft dependency, so every loader/version
+// module (1.20.1 runs on Java 17) can shade it in unchanged.
+java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+repositories { mavenCentral() }
+dependencies {
+    // Minecraft ships Gson on every version, so loaders get it for free.
+    compileOnly 'com.google.code.gson:gson:2.10.1'
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+}
+test { useJUnitPlatform() }

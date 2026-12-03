@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "playertwo",
+  "version": "${version}",
+  "name": "Player Two",
+  "description": "An AI companion that plays alongside you, with data-driven support for modded resources and mechanics.",
+  "environment": "*",
+  "entrypoints": { "main": ["dev.playertwo.mc.PlayerTwoMod"], "client": ["dev.playertwo.mc.client.PlayerTwoClient"] },
+  "depends": { "fabricloader": ">=0.15.0", "minecraft": "${mcRange}", "java": ">=${javaVer}", "fabric-api": "*" }
+}

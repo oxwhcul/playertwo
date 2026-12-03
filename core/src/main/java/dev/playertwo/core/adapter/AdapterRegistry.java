@@ -1,0 +1,89 @@
+package dev.playertwo.core.adapter;
+
+import com.google.gson.*;
+import java.io.Reader;
+import java.util.*;
+
+/**
+ * Per-mod adapter packs. Each JSON file teaches the companion about one mod:
+ * <pre>
+ * { "mod": "farmersdelight",
+ *   "recipe_types": { "farmersdelight:cutting": { "mode": "station_tool", "station": "farmersdelight:cutting_board", "cost": 2 } },
+ *   "tool_hints":   { "somemod:ruby_ore": "minecraft:iron_pickaxe" },
+ *   "ore_levels":   { "somemod:ruby_ore": 16 } }  // where to start branch mining for it
+ * </pre>
+ * Packs ship in the jar ({@code playertwo/adapters/}), and may be added by modpacks or
+ * resource packs under {@code data/<ns>/playertwo_adapters/}. Later packs override earlier ones.
+ */
+public final class AdapterRegistry {
+    private final Map<String, RecipeSupport> types = new HashMap<>();
+    private final Map<String, String> toolHints = new HashMap<>();
+    private final Map<String, Integer> oreLevels = new HashMap<>();
+    private final Set<String> naturalBlocks = new HashSet<>();
+    private final Set<String> loadedMods = new TreeSet<>();
+    private final List<dev.playertwo.core.knowledge.Source> extraSourceList = new ArrayList<>();
+    private final List<String> extraSourceItems = new ArrayList<>();
+
+    public void load(Reader reader) {
+        JsonObject o = JsonParser.parseReader(reader).getAsJsonObject();
+        if (o.has("mod")) loadedMods.add(o.get("mod").getAsString());
+        if (o.has("recipe_types")) {
+            for (var e : o.getAsJsonObject("recipe_types").entrySet()) {
+                JsonObject t = e.getValue().getAsJsonObject();
+                var mode = RecipeSupport.Mode.valueOf(t.get("mode").getAsString().toUpperCase(Locale.ROOT));
+                String station = t.has("station") ? t.get("station").getAsString() : null;
+                double cost = t.has("cost") ? t.get("cost").getAsDouble() : 1.0;
+                List<String> fuel = new ArrayList<>();
+                if (t.has("fuel")) t.getAsJsonArray("fuel").forEach(f -> fuel.add(f.getAsString()));
+                List<String> requires = new ArrayList<>();
+                if (t.has("requires")) t.getAsJsonArray("requires").forEach(f -> requires.add(f.getAsString()));
+                types.put(e.getKey(), new RecipeSupport(mode, station, cost, List.copyOf(fuel), List.copyOf(requires)));
+            }
+        }
+        if (o.has("sources")) {
+            // Sources loot tables can't express: laid eggs, milking, shearing, interactions.
+            for (JsonElement el : o.getAsJsonArray("sources")) {
+                JsonObject x = el.getAsJsonObject();
+                extraSourceItems.add(x.get("item").getAsString());
+                extraSourceList.add(new dev.playertwo.core.knowledge.Source(
+                        dev.playertwo.core.knowledge.Source.Kind.valueOf(x.get("kind").getAsString().toUpperCase(Locale.ROOT)),
+                        x.get("id").getAsString(), x.has("yield") ? x.get("yield").getAsDouble() : 1.0,
+                        x.has("cost") ? x.get("cost").getAsDouble() : 5.0, x.has("tool") ? x.get("tool").getAsString() : null));
+            }
+        }
+        if (o.has("ore_levels")) for (var e : o.getAsJsonObject("ore_levels").entrySet()) oreLevels.put(e.getKey(), e.getValue().getAsInt());
+        if (o.has("natural_blocks")) for (var el : o.getAsJsonArray("natural_blocks")) naturalBlocks.add(el.getAsString());
+        if (o.has("tool_hints")) {
+            for (var e : o.getAsJsonObject("tool_hints").entrySet()) toolHints.put(e.getKey(), e.getValue().getAsString());
+        }
+    }
+
+    /** Unknown recipe types are unsupported rather than guessed at. */
+    public RecipeSupport supportFor(String recipeType) { return types.getOrDefault(recipeType, RecipeSupport.UNSUPPORTED); }
+
+    /** Y level an ore is best found at (deepslate variants share their plain ore's entry), if known. */
+    public java.util.OptionalInt oreLevel(String blockId) {
+        Integer y = oreLevels.get(blockId);
+        if (y == null && blockId.contains("deepslate_")) y = oreLevels.get(blockId.replace("deepslate_", ""));
+        return y == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(y);
+    }
+
+    /** Blocks that generate in the world and drop their own item (pumpkin, melon...), unlike placed forms such as pistons. */
+    public boolean isNaturalBlock(String blockId) { return naturalBlocks.contains(blockId); }
+
+    public Optional<String> toolHint(String blockId) { return Optional.ofNullable(toolHints.get(blockId)); }
+
+    /** Adapter-declared sources, paired with the item each yields. */
+    public void forEachExtraSource(java.util.function.BiConsumer<String, dev.playertwo.core.knowledge.Source> f) {
+        for (int i = 0; i < extraSourceList.size(); i++) f.accept(extraSourceItems.get(i), extraSourceList.get(i));
+    }
+
+    public Set<String> mods() { return Collections.unmodifiableSet(loadedMods); }
+
+    /** Recipe types seen in the game that no adapter covers; surfaced in /companion debug so packs can be written. */
+    public Set<String> uncovered(Collection<String> seenTypes) {
+        Set<String> s = new TreeSet<>(seenTypes);
+        s.removeIf(types::containsKey);
+        return s;
+    }
+}

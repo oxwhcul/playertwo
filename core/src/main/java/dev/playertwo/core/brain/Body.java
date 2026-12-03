@@ -1,0 +1,31 @@
+package dev.playertwo.core.brain;
+
+import dev.playertwo.core.adapter.RecipeSupport;
+import dev.playertwo.core.knowledge.Recipe;
+import dev.playertwo.core.knowledge.Source;
+import java.util.Map;
+
+/**
+ * The companion's physical interface to the game. Implemented once per Minecraft version/loader
+ * layer; everything above it (planning, goals, chat, LLM) is shared. Each call is a non-blocking
+ * step: it is invoked every tick until it returns SUCCESS or FAILED.
+ */
+public interface Body {
+    Map<String, Integer> inventory();
+    Status gather(String item, int count, Source source);
+    Status craft(Recipe recipe, int runs, RecipeSupport support);
+    Status followOwner(double comfortableDistance);
+    Status stay();
+    Status guardOwner();
+    /** One step of harvesting ripe crops and replanting; FAILED when there is nothing to do. */
+    default Status farm() { return Status.FAILED; }
+    /** One step of unloading surplus into a nearby container; SUCCESS when done, FAILED if there is no container or it is full. */
+    default Status unload() { return Status.FAILED; }
+    /** Housekeeping after a goal's item count is met (finish the tree, take scaffolding down); RUNNING until finished. */
+    default Status tidyUp() { return Status.SUCCESS; }
+    /** Ticks the owner has stood essentially still; drives idle work. */
+    default int ownerIdleTicks() { return 0; }
+    void say(String message);
+    /** Trace line for the debug log (no-op unless the implementation records them). */
+    default void debug(String line) {}
+}

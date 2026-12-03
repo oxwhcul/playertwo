@@ -1,0 +1,222 @@
+package dev.playertwo.mc;
+
+import dev.playertwo.core.adapter.AdapterRegistry;
+import dev.playertwo.core.knowledge.*;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.*;
+import net.minecraft.world.phys.Vec3;
+import java.io.Reader;
+import java.util.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Builds the companion's {@link Knowledge} from whatever is actually loaded: every recipe in the
+ * recipe manager and every block's real drops. Modded content needs no code here, only (optionally)
+ * an adapter pack describing how to perform its custom recipe types.
+ */
+public final class KnowledgeLoader {
+    static final Logger LOG = LoggerFactory.getLogger("playertwo");
+    static final Knowledge KNOWLEDGE = new Knowledge();
+    static final AdapterRegistry ADAPTERS = new AdapterRegistry();
+    static final Set<String> SEEN_TYPES = new TreeSet<>();
+    static final ToolCatalog TOOLS = new ToolCatalog();
+    static final SeenIndex SEEN = new SeenIndex();
+    static final Set<String> ITEM_IDS = new TreeSet<>();
+
+    private KnowledgeLoader() {}
+
+    static void clear() { KNOWLEDGE.clear(); SEEN_TYPES.clear(); ITEM_IDS.clear(); }
+
+    static void reload(MinecraftServer server) {
+        clear();
+        loadAdapters(server);
+        BuiltInRegistries.ITEM.keySet().forEach(k -> ITEM_IDS.add(k.toString()));
+        loadRecipes(server);
+        loadBlockSources(server);
+        loadMobSources(server);
+        ADAPTERS.forEachExtraSource(KNOWLEDGE::addSource);
+        registerTools();
+        registerPriors();
+        Set<String> uncovered = ADAPTERS.uncovered(SEEN_TYPES);
+        LOG.info("Companion knowledge: {} recipes, {} adapter packs {}, {} recipe types without an adapter",
+                KNOWLEDGE.recipeCount(), ADAPTERS.mods().size(), ADAPTERS.mods(), uncovered.size());
+    }
+
+    private static void loadAdapters(MinecraftServer server) {
+        var found = server.getResourceManager().listResources("playertwo_adapters", id -> id.getPath().endsWith(".json"));
+        // Sorted so pack ordering is deterministic; later packs override earlier ones.
+        found.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> {
+            try (Reader r = e.getValue().openAsReader()) { ADAPTERS.load(r); }
+            catch (Exception ex) { LOG.warn("Bad adapter pack {}: {}", e.getKey(), ex.toString()); }
+        });
+    }
+
+    private static String id(ItemStack s) { return BuiltInRegistries.ITEM.getKey(s.getItem()).toString(); }
+
+    private static void loadRecipes(MinecraftServer server) {
+        for (RecipeEntry h : Compat.recipes(server)) {
+            try {
+                var recipe = h.recipe();
+                ItemStack out = Compat.result(recipe, server);
+                if (out.isEmpty()) continue;
+                String type = BuiltInRegistries.RECIPE_TYPE.getKey(recipe.getType()).toString();
+                SEEN_TYPES.add(type);
+                // Identical slots collapse into one counted ingredient (a shaped recipe lists each cell).
+                Map<List<String>, Integer> merged = new LinkedHashMap<>();
+                boolean ok = true;
+                for (var ing : recipe.getIngredients()) {
+                    if (ing.isEmpty()) continue;
+                    List<String> alts = Arrays.stream(ing.getItems()).map(KnowledgeLoader::id).distinct().sorted().toList();
+                    if (alts.isEmpty()) { ok = false; break; }
+                    merged.merge(alts, 1, Integer::sum);
+                }
+                if (!ok) continue;
+                var inputs = merged.entrySet().stream().map(e -> new Ingredient(e.getKey(), e.getValue())).toList();
+                KNOWLEDGE.addRecipe(new Recipe(h.id(), type, inputs, id(out), out.getCount()));
+            } catch (Exception ex) {
+                LOG.debug("Skipped recipe {}: {}", h.id(), ex.toString());
+            }
+        }
+    }
+
+    private static final int SAMPLES = 48;
+    private static final double MIN_YIELD = 0.05;
+
+    /**
+     * Ask each block what it really drops (loot tables included, so modded ores/crops just work).
+     * Loot is random, so each state is sampled many times and the expected yield per break is kept.
+     * Crops are also evaluated fully grown, since their default state only drops seeds.
+     */
+    private static void loadBlockSources(MinecraftServer server) {
+        ServerLevel level = server.overworld();
+        BlockPos origin = level.getSharedSpawnPos();
+        for (Block block : BuiltInRegistries.BLOCK) {
+            try {
+                String blockId = BuiltInRegistries.BLOCK.getKey(block).toString();
+                Map<String, double[]> totals = new HashMap<>();
+                BlockState sample = null;
+                for (BlockState state : statesToSample(block)) {
+                    float hardness = state.getDestroySpeed(level, origin);
+                    if (hardness < 0 || state.isAir()) continue;
+                    sample = state;
+                    for (int i = 0; i < SAMPLES; i++) {
+                        for (ItemStack drop : Block.getDrops(state, level, origin, null)) {
+                            if (!drop.isEmpty()) totals.computeIfAbsent(id(drop), x -> new double[2])[0] += drop.getCount();
+                        }
+                    }
+                }
+                if (sample == null) continue;
+                String tool = sample.requiresCorrectToolForDrops() ? toolFor(sample) : null;
+                double cost = 1.0 + sample.getDestroySpeed(level, origin);
+                Set<String> grown = new HashSet<>();
+                for (var e : totals.entrySet()) {
+                    String item = e.getKey();
+                    double yield = e.getValue()[0] / SAMPLES;
+                    if (yield < MIN_YIELD) continue;
+                    // A placed form dropping its own item (piston, furnace, redstone wire) isn't a way to obtain it.
+                    // The block's own placed-item form (piston, furnace, redstone wire) isn't a way to obtain that item.
+                    // Compared by placed item, not block id: the wheat crop block and wheat item share an id but aren't the same thing.
+                    boolean selfDrop = BuiltInRegistries.ITEM.getKey(block.asItem()).toString().equals(item);
+                    // Worldgen materials are exempt however many recipes (mod conversions included) also produce them.
+                    if (selfDrop && !ADAPTERS.isNaturalBlock(blockId) && !isWorldgenMaterial(sample) && !KNOWLEDGE.recipesFor(item).isEmpty()) continue;
+                    KNOWLEDGE.addSource(item, new Source(Source.Kind.BLOCK, blockId, yield, cost, tool));
+                }
+            } catch (Exception ex) {
+                LOG.debug("Skipped block {}: {}", block, ex.toString());
+            }
+        }
+    }
+
+    private static final net.minecraft.tags.TagKey<Block> ORES = net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK, Compat.id("c:ores"));
+
+    /** Things the world generates in bulk: breaking one is a real way to get the item even if a recipe also makes it. */
+    private static boolean isWorldgenMaterial(BlockState s) {
+        return s.is(BlockTags.LOGS) || s.is(BlockTags.LEAVES) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.BASE_STONE_NETHER)
+                || s.is(BlockTags.DIRT) || s.is(BlockTags.SAND) || s.is(BlockTags.ICE) || s.is(BlockTags.SNOW) || s.is(BlockTags.TERRACOTTA)
+                || s.is(BlockTags.FLOWERS) || s.is(BlockTags.CROPS) || s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)
+                || s.is(BlockTags.GOLD_ORES) || s.is(BlockTags.DIAMOND_ORES) || s.is(BlockTags.REDSTONE_ORES) || s.is(BlockTags.LAPIS_ORES)
+                || s.is(BlockTags.EMERALD_ORES) || s.is(ORES);
+    }
+
+    /** Default state, plus the fully grown state for anything with an integer "age" property (vanilla and modded crops). */
+    private static List<BlockState> statesToSample(Block block) {
+        BlockState def = block.defaultBlockState();
+        List<BlockState> out = new ArrayList<>(List.of(def));
+        for (var p : def.getProperties()) {
+            if (p instanceof net.minecraft.world.level.block.state.properties.IntegerProperty ip && ip.getName().equals("age")) {
+                int max = Collections.max(ip.getPossibleValues());
+                if (max != def.getValue(ip)) out.add(def.setValue(ip, max));
+            }
+        }
+        return out;
+    }
+
+    /** Expected loot per kill, sampled from each mob's own loot table so modded mobs work. */
+    private static void loadMobSources(MinecraftServer server) {
+        ServerLevel level = server.overworld();
+        Vec3 origin = Vec3.atCenterOf(level.getSharedSpawnPos());
+        int mobs = 0;
+        for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+            if (type == EntityType.PLAYER || type == EntityType.WITHER || type == EntityType.ENDER_DRAGON || !type.canSummon()) continue;
+            try {
+                var entity = type.create(level);
+                if (!(entity instanceof LivingEntity living)) continue;
+                Map<String, Integer> totals = new HashMap<>();
+                int samples = 24;
+                for (int i = 0; i < samples; i++)
+                    for (ItemStack drop : Compat.mobLoot(server, level, living, origin)) if (!drop.isEmpty()) totals.merge(id(drop), drop.getCount(), Integer::sum);
+                String typeId = BuiltInRegistries.ENTITY_TYPE.getKey(type).toString();
+                double cost = 6.0 + living.getMaxHealth() * 0.3;
+                for (var e : totals.entrySet()) {
+                    double yield = e.getValue() / (double) samples;
+                    if (yield >= MIN_YIELD) KNOWLEDGE.addSource(e.getKey(), new Source(Source.Kind.MOB, typeId, yield, cost));
+                }
+                mobs++;
+            } catch (Exception ex) {
+                LOG.debug("Skipped mob {}: {}", type, ex.toString());
+            }
+        }
+        LOG.debug("Sampled loot for {} mob types", mobs);
+    }
+
+    /** Common-everywhere materials shouldn't look as hard to find as desert-only plants just because none are in view yet. */
+    private static void registerPriors() {
+        for (Block b : BuiltInRegistries.BLOCK) {
+            BlockState s = b.defaultBlockState();
+            String id = BuiltInRegistries.BLOCK.getKey(b).toString();
+            if (s.is(BlockTags.LOGS) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.DIRT) || s.is(BlockTags.SAND)) SEEN.prior(id, 1.0);
+            else if (s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)) SEEN.prior(id, 1.5);
+        }
+    }
+
+    /** Modded pickaxes/axes/etc. count toward tool requirements by their durability tier. */
+    private static void registerTools() {
+        for (Item item : BuiltInRegistries.ITEM) {
+            String kind = item instanceof PickaxeItem ? "pickaxe" : item instanceof AxeItem ? "axe" : item instanceof ShovelItem ? "shovel"
+                    : item instanceof HoeItem ? "hoe" : item instanceof SwordItem ? "sword" : null;
+            if (kind == null || !(item instanceof TieredItem t)) continue;
+            int uses = t.getTier().getUses();
+            int tier = uses < 100 ? 0 : uses < 200 ? 1 : uses < 800 ? 2 : uses < 1800 ? 3 : 4;
+            TOOLS.register(kind, tier, BuiltInRegistries.ITEM.getKey(item).toString());
+        }
+    }
+
+    private static String toolFor(BlockState s) {
+        String kind = s.is(BlockTags.MINEABLE_WITH_PICKAXE) ? "pickaxe" : s.is(BlockTags.MINEABLE_WITH_AXE) ? "axe"
+                : s.is(BlockTags.MINEABLE_WITH_SHOVEL) ? "shovel" : s.is(BlockTags.MINEABLE_WITH_HOE) ? "hoe" : "any";
+        String tier = s.is(BlockTags.NEEDS_DIAMOND_TOOL) ? "diamond" : s.is(BlockTags.NEEDS_IRON_TOOL) ? "iron"
+                : s.is(BlockTags.NEEDS_STONE_TOOL) ? "stone" : "wood";
+        return kind + ":" + tier;
+    }
+}

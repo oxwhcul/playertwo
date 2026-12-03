@@ -1,0 +1,31 @@
+package dev.playertwo.core.knowledge;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/** Counts of source blocks/mobs recently seen around the companion. Unseen sources cost more (they need exploring). */
+public final class SeenIndex implements Availability {
+    private final Map<String, Integer> seen = new HashMap<>();
+    private final double unseenBlock, unseenMob;
+    private final Map<String, Double> priors = new HashMap<>();
+
+    public SeenIndex(double unseenBlock, double unseenMob) { this.unseenBlock = unseenBlock; this.unseenMob = unseenMob; }
+    public SeenIndex() { this(3.0, 2.0); }
+
+    public void replace(Map<String, Integer> counts) { seen.clear(); seen.putAll(counts); }
+    /** Prior for sources that are common in the world even when none are in view (logs, stone). */
+    public void prior(String sourceId, double factor) { priors.put(sourceId, factor); }
+
+    public int count(String sourceId) { return seen.getOrDefault(sourceId, 0); }
+
+    @Override
+    public double factor(Source s) {
+        int n = count(s.id());
+        Double prior = priors.get(s.id());
+        double unseen = prior != null ? prior : (s.kind() == Source.Kind.BLOCK ? unseenBlock : unseenMob);
+        if (n >= 8) return 1.0;
+        // Seeing a few is never worse than seeing none: the unseen estimate is a ceiling.
+        if (n > 0) return Math.min(1.5, unseen);
+        return unseen;
+    }
+}

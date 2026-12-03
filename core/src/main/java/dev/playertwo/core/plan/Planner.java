@@ -1,0 +1,174 @@
+package dev.playertwo.core.plan;
+
+import dev.playertwo.core.adapter.AdapterRegistry;
+import dev.playertwo.core.adapter.RecipeSupport;
+import dev.playertwo.core.knowledge.*;
+import java.util.*;
+
+/**
+ * Backward-chaining planner: "I want N of X" expands through recipes and world sources into an
+ * ordered step list. It consumes current inventory first (the most plentiful alternative of a tag
+ * slot wins), adds the stations and tools the route needs, honours the player's {@link Preferences},
+ * and picks the cheapest route, discounting for what is actually nearby via {@link Availability}.
+ */
+public final class Planner {
+    private static final int MAX_DEPTH = 16;
+    private static final int MAX_ALTERNATIVES = 4;
+
+    private final Knowledge knowledge;
+    private final AdapterRegistry adapters;
+    private final Preferences prefs;
+    private final ToolCatalog tools;
+    private final Availability availability;
+
+    public Planner(Knowledge knowledge, AdapterRegistry adapters) {
+        this(knowledge, adapters, new Preferences(), new ToolCatalog(), Availability.NONE);
+    }
+
+    public Planner(Knowledge knowledge, AdapterRegistry adapters, Preferences prefs, ToolCatalog tools, Availability availability) {
+        this.knowledge = knowledge; this.adapters = adapters; this.prefs = prefs; this.tools = tools; this.availability = availability;
+    }
+
+    /** Mutable search state; copied at every branch point. */
+    private static final class State {
+        final Map<String, Integer> have;
+        final List<Step> steps;
+        final Set<String> stations;
+        double cost;
+        State(Map<String, Integer> have, List<Step> steps, Set<String> stations, double cost) {
+            this.have = have; this.steps = steps; this.stations = stations; this.cost = cost;
+        }
+        State copy() { return new State(new HashMap<>(have), new ArrayList<>(steps), new HashSet<>(stations), cost); }
+    }
+
+    public Plan plan(String item, int count, Map<String, Integer> inventory) {
+        State s = new State(new HashMap<>(inventory), new ArrayList<>(), new HashSet<>(), 0);
+        // Stations the companion already carries count as available.
+        for (var e : inventory.entrySet()) if (e.getValue() > 0) s.stations.add(e.getKey());
+        State r = obtain(item, count, s, new ArrayDeque<>(), 0);
+        if (r == null) return new Plan(List.of(), List.of(item), Double.MAX_VALUE);
+        return new Plan(List.copyOf(r.steps), List.of(), r.cost);
+    }
+
+    /** Returns a state in which {@code count} of {@code item} have been added to (and still are in) inventory, or null. */
+    private State obtain(String item, int count, State in, Deque<String> stack, int depth) {
+        int have = in.have.getOrDefault(item, 0);
+        if (have >= count) return in;
+        if (depth > MAX_DEPTH || stack.contains(item)) return null;
+        int need = count - have;
+
+        State best = null;
+        stack.push(item);
+
+        if (prefs.mayGather(item)) {
+            for (Source src : knowledge.sourcesFor(item)) {
+                if (!prefs.allowed(src.id())) continue; // protected blocks and mobs, any source kind
+                State s = in.copy();
+                int actions = (int) Math.ceil(need / Math.max(src.yield(), 0.01));
+                if (src.kind() == Source.Kind.INTERACT) {
+                    // The tool field names an item consumed by the interaction (bucket -> milk bucket).
+                    s = obtain(src.tool(), actions, s, stack, depth + 1);
+                    if (s == null) continue;
+                    s.have.merge(src.tool(), -actions, Integer::sum);
+                } else if (src.tool() != null) {
+                    s = ensureTool(src.tool(), s, stack, depth + 1);
+                    if (s == null) continue;
+                }
+                s.steps.add(new Step.Gather(item, need, src));
+                s.cost += actions * src.cost() * availability.factor(src);
+                s.have.merge(item, need, Integer::sum);
+                best = cheaper(best, s);
+            }
+        }
+
+        for (Recipe r : knowledge.recipesFor(item)) {
+            if (!prefs.recipeAllowed(r.id())) continue;
+            RecipeSupport sup = adapters.supportFor(r.type());
+            if (!sup.supported()) continue;
+            State s = in.copy();
+            int runs = (int) Math.ceil(need / (double) r.outputCount());
+            if (sup.station() != null && !s.stations.contains(sup.station())) {
+                s = obtain(sup.station(), 1, s, stack, depth + 1);
+                if (s == null) continue;
+                s.stations.add(sup.station());
+            }
+            // Held-but-not-consumed items (a knife for a cutting board): any one of them will do.
+            if (s != null && !sup.requires().isEmpty()) s = ensureHeld(sup.requires(), s, stack, depth + 1);
+            if (s == null) continue;
+            for (Ingredient ing : r.inputs()) {
+                s = obtainAny(ing, runs, s, stack, depth + 1);
+                if (s == null) break;
+            }
+            // Furnace-style stations burn fuel; roughly one coal smelts eight items.
+            if (s != null && !sup.fuel().isEmpty()) s = obtainAny(new Ingredient(sup.fuel(), (int) Math.ceil(runs / 8.0)), 1, s, stack, depth + 1);
+            if (s == null) continue;
+            s.steps.add(new Step.Craft(r, runs, sup));
+            s.cost += runs * sup.cost() * prefs.recipeBias(r.id());
+            s.have.merge(item, runs * r.outputCount(), Integer::sum);
+            best = cheaper(best, s);
+        }
+
+        stack.pop();
+        return best;
+    }
+
+    /** Make sure a tool meeting {@code requirement} (e.g. pickaxe:stone) is in inventory, crafting the cheapest one if not. */
+    private State ensureTool(String requirement, State in, Deque<String> stack, int depth) {
+        List<String> ok = tools.acceptable(requirement);
+        if (ok.isEmpty()) return in; // "any" or unknown kind: bare hands
+        for (String t : ok) if (in.have.getOrDefault(t, 0) > 0) return in;
+        State best = null;
+        for (String t : ok.subList(0, Math.min(MAX_ALTERNATIVES, ok.size()))) {
+            if (!prefs.allowed(t)) continue;
+            State s = obtain(t, 1, in, stack, depth);
+            if (s != null) best = cheaper(best, s);
+        }
+        return best;
+    }
+
+    /** Like a tool: one of {@code alts} must be in inventory afterwards, and stays there. */
+    private State ensureHeld(List<String> alts, State in, Deque<String> stack, int depth) {
+        for (String t : alts) if (in.have.getOrDefault(t, 0) > 0) return in;
+        State best = null;
+        for (String t : alts.subList(0, Math.min(MAX_ALTERNATIVES, alts.size()))) {
+            if (!prefs.allowed(t)) continue;
+            State s = obtain(t, 1, in, stack, depth);
+            if (s != null) best = cheaper(best, s);
+        }
+        return best;
+    }
+
+    /** Satisfy an ingredient slot with the cheapest of its alternatives, preferring plentiful held items, then preferred materials. */
+    private State obtainAny(Ingredient ing, int runs, State in, Deque<String> stack, int depth) {
+        int need = ing.count() * runs;
+        List<String> alts = new ArrayList<>();
+        for (String a : ing.alternatives()) if (prefs.allowed(a)) alts.add(a);
+        if (alts.isEmpty()) return null;
+        // Most plentiful first, then player preference, then name for determinism.
+        alts.sort(Comparator.comparingInt((String a) -> -in.have.getOrDefault(a, 0))
+                .thenComparingInt(prefs::rank).thenComparing(a -> a));
+
+        State s = in.copy();
+        int remaining = need;
+        for (String a : alts) {
+            int take = Math.min(remaining, s.have.getOrDefault(a, 0));
+            if (take > 0) { s.have.merge(a, -take, Integer::sum); remaining -= take; }
+        }
+        if (remaining == 0) return s;
+
+        // Try the best-ranked few; later alternatives only win if strictly cheaper.
+        List<String> byRank = new ArrayList<>(alts);
+        byRank.sort(Comparator.comparingInt(prefs::rank).thenComparing(a -> a));
+        State best = null;
+        for (String a : byRank.subList(0, Math.min(MAX_ALTERNATIVES, byRank.size()))) {
+            State t = obtain(a, s.have.getOrDefault(a, 0) + remaining, s, stack, depth);
+            if (t == null) continue;
+            t = t.copy();
+            t.have.merge(a, -remaining, Integer::sum);
+            best = cheaper(best, t);
+        }
+        return best;
+    }
+
+    private static State cheaper(State a, State b) { return a == null || b.cost < a.cost - 1e-9 ? b : a; }
+}

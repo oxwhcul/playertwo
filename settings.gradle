@@ -1,0 +1,21 @@
+pluginManagement {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+plugins {
+    // Lets Gradle fetch the JDK each Minecraft version needs (1.21.x = 21, 26.x = 25); only 17 is installed locally.
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+rootProject.name = 'playertwo'
+include 'core', 'fabric-1.21.1', 'fabric-1.20.1', 'neoforge-1.21.1'
+
+// forge-1.20.1 is written but excluded by default: its toolchain decompiles Minecraft (needs ~4 GB heap).
+// Enable on a machine with enough memory:  ./gradlew -PwithForge ...
+if (settings.providers.gradleProperty('withForge').isPresent()) include 'forge-1.20.1'
+
+// fabric-26.3 is a scaffold only (Gradle/Loom wiring resolves; ~77 source-level API breaks remain: ResourceLocation->Identifier,
+// ValueInput/ValueOutput NBT, state-based renderers, swing/loot/spawn signatures). Enable with -Pwith26 to continue the port.
+if (settings.providers.gradleProperty('with26').isPresent()) include 'fabric-26.3'

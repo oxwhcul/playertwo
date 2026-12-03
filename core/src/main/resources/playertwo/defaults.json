@@ -1,0 +1,14 @@
+{
+  "blacklist": ["minecraft:iron_golem", "minecraft:snow_golem", "minecraft:villager", "minecraft:wandering_trader",
+                "minecraft:warden", "minecraft:elder_guardian", "minecraft:allay", "minecraft:trader_llama"],
+  "whitelist": [],
+  "preferred": ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry",
+                "cobblestone", "cobbled_deepslate", "stone", "andesite", "diorite", "granite", "blackstone"],
+  "preferred_recipes": [],
+  "disabled_recipes": [],
+  "idle_wants": [
+    { "any_of": ["minecraft:oak_log", "minecraft:spruce_log", "minecraft:birch_log", "minecraft:jungle_log",
+                 "minecraft:acacia_log", "minecraft:dark_oak_log", "minecraft:mangrove_log", "minecraft:cherry_log"],
+      "stock": 32 }
+  ]
+}

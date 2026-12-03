@@ -1,0 +1,35 @@
+// Shared build logic for every Fabric module. The including build.gradle sets ext: mc, fapi, javaVer, mcRange, compat.
+// Read once at top level: inside nested closures `ext` resolves against the closure's delegate.
+def mcv = ext.mc, fapiv = ext.fapi, javaV = ext.javaVer, rangeV = ext.mcRange, compatDir = ext.compat
+version = rootProject.hasProperty('mod_version') ? mod_version : '0.1.0'
+base { archivesName = "playertwo-fabric-${mcv}" }
+
+java { toolchain { languageVersion = JavaLanguageVersion.of(javaV) } }
+repositories {
+    mavenCentral()
+    // Dev-only: -PtestMods-<mc>=<modrinth-slug>:<version>,... runs the server with real third-party mods (never shipped).
+    maven { url = 'https://maven.fabricmc.net/'; content { includeGroup 'teamreborn' } }
+    maven { url = 'https://maven.ladysnake.org/releases'; content { includeGroup 'dev.onyxstudios.cardinal-components-api'; includeGroup 'org.ladysnake.cardinal-components-api' } }
+    exclusiveContent { forRepository { maven { url = 'https://api.modrinth.com/maven' } } filter { includeGroup 'maven.modrinth' } }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcv}"
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.20.1'
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fapiv}"
+    if (rootProject.hasProperty('testMods-' + mcv)) rootProject.property('testMods-' + mcv).toString().split(',').each { modRuntimeOnly(it.trim().startsWith('raw/') ? it.trim().substring(4) : "maven.modrinth:${it.trim()}") }
+    // Dev-only: -PtestModJars-<mc>=<dir> adds loose jars (e.g. libraries a mod nests, which Loom doesn't unpack for runtime-only mods).
+    if (rootProject.hasProperty('testModJars-' + mcv)) modRuntimeOnly fileTree(dir: rootProject.property('testModJars-' + mcv).toString(), include: '*.jar')
+}
+
+// Layers: version-free core, version-free MC code, this version's Compat, this loader's Platform.
+sourceSets.main.java.srcDirs = ['../core/src/main/java', '../mc-common/src/main/java', "../${compatDir}/src/main/java", '../platform-fabric/src/main/java']
+sourceSets.main.resources.srcDirs = ['../core/src/main/resources', '../mc-common/src/main/resources', '../platform-fabric/src/main/resources']
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand 'version': project.version, 'mcRange': rangeV, 'javaVer': javaV.toString() }
+    // Built-in adapter packs live where datapacks/modpacks can override them.
+    from('../core/src/main/resources/playertwo/adapters') { into 'data/playertwo/playertwo_adapters' }
+}

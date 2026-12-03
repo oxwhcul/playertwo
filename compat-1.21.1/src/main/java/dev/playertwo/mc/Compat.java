@@ -1,0 +1,53 @@
+package dev.playertwo.mc;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.level.storage.loot.LootParams;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+import net.minecraft.world.phys.Vec3;
+
+/** Everything that differs in Minecraft 1.21.1 from other versions. A sibling Compat exists per supported version. */
+public final class Compat {
+    private Compat() {}
+
+    public static ResourceLocation id(String s) { return ResourceLocation.parse(s); }
+    public static ResourceLocation id(String ns, String path) { return ResourceLocation.fromNamespaceAndPath(ns, path); }
+
+    public static List<RecipeEntry> recipes(MinecraftServer server) {
+        List<RecipeEntry> out = new ArrayList<>();
+        for (RecipeHolder<?> h : server.getRecipeManager().getRecipes()) out.add(new RecipeEntry(h.id().toString(), h.value()));
+        return out;
+    }
+
+    public static ItemStack result(Recipe<?> r, MinecraftServer server) { return r.getResultItem(server.registryAccess()); }
+
+    /** One roll of a mob's death loot. */
+    public static List<ItemStack> mobLoot(MinecraftServer server, ServerLevel level, LivingEntity living, Vec3 origin) {
+        var table = server.reloadableRegistries().getLootTable(living.getLootTable());
+        LootParams params = new LootParams.Builder(level)
+                .withParameter(LootContextParams.THIS_ENTITY, living)
+                .withParameter(LootContextParams.ORIGIN, origin)
+                .withParameter(LootContextParams.DAMAGE_SOURCE, level.damageSources().generic())
+                .create(LootContextParamSets.ENTITY);
+        return table.getRandomItems(params);
+    }
+
+    public static ListTag saveInventory(SimpleContainer c, Entity e) { return c.createTag(e.registryAccess()); }
+    public static void loadInventory(SimpleContainer c, ListTag tag, Entity e) { c.fromTag(tag, e.registryAccess()); }
+    public static ItemStack named(ItemStack s, Component name) { s.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, name); return s; }
+    public static ItemStack modelData(ItemStack s, int n) { s.set(net.minecraft.core.component.DataComponents.CUSTOM_MODEL_DATA, new net.minecraft.world.item.component.CustomModelData(n)); return s; }
+    public static boolean sameItem(ItemStack a, ItemStack b) { return ItemStack.isSameItemSameComponents(a, b); }
+    public static ItemStack copyWithCount(ItemStack s, int n) { return s.copyWithCount(n); }
+}

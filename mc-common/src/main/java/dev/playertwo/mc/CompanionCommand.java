@@ -1,0 +1,164 @@
+package dev.playertwo.mc;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import dev.playertwo.core.plan.*;
+import java.util.*;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.ResourceLocationArgument;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+
+/** /companion plan <item> [count] and /companion debug: inspect what the companion would do, from live game data. */
+final class CompanionCommand {
+    private CompanionCommand() {}
+
+    static void register(CommandDispatcher<CommandSourceStack> d) {
+        d.register(Commands.literal("companion")
+                .then(Commands.literal("plan")
+                        .then(Commands.argument("item", ResourceLocationArgument.id())
+                                .executes(c -> plan(c.getSource(), ResourceLocationArgument.getId(c, "item").toString(), 1))
+                                .then(Commands.argument("count", IntegerArgumentType.integer(1, 4096))
+                                        .executes(c -> plan(c.getSource(), ResourceLocationArgument.getId(c, "item").toString(),
+                                                IntegerArgumentType.getInteger(c, "count"))))))
+                .then(prefCommands())
+                .then(Commands.literal("spawn").executes(c -> {
+                    var src = c.getSource();
+                    var owner = src.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp ? sp : null;
+                    var pos = owner != null ? owner.blockPosition() : src.getLevel().getSharedSpawnPos();
+                    var e = CompanionSpawner.spawn(src.getLevel(), pos, owner);
+                    src.sendSuccess(() -> Component.literal(e == null ? "Couldn't spawn." : "Spawned at " + pos.toShortString()), false);
+                    return e == null ? 0 : 1;
+                }))
+                .then(Commands.literal("tell").then(Commands.argument("text", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                        .executes(c -> {
+                            var src = c.getSource();
+                            String text = com.mojang.brigadier.arguments.StringArgumentType.getString(c, "text");
+                            CompanionEntity target = src.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp
+                                    ? CompanionChat.companionOf(sp).orElse(null)
+                                    : src.getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().findFirst().orElse(null);
+                            String reply = CompanionChat.apply(target, text, m -> src.sendSuccess(() -> Component.literal(m), false));
+                            src.sendSuccess(() -> Component.literal(reply == null ? "ok" : reply), false);
+                            return 1;
+                        })))
+                .then(Commands.literal("give").requires(src -> src.hasPermission(2))
+                        .then(Commands.argument("item", ResourceLocationArgument.id())
+                                .then(Commands.argument("count", IntegerArgumentType.integer(1, 2304)).executes(c -> {
+                                    var src = c.getSource();
+                                    var id = ResourceLocationArgument.getId(c, "item");
+                                    var item = BuiltInRegistries.ITEM.get(id);
+                                    var target = src.getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().findFirst().orElse(null);
+                                    if (target == null || !BuiltInRegistries.ITEM.containsKey(id)) { src.sendFailure(Component.literal("No companion or unknown item.")); return 0; }
+                                    int n = IntegerArgumentType.getInteger(c, "count");
+                                    for (int left = n; left > 0; ) { int chunk = Math.min(left, new ItemStack(item).getMaxStackSize()); target.inventory.addItem(new ItemStack(item, chunk)); left -= chunk; }
+                                    src.sendSuccess(() -> Component.literal("Gave " + n + " x " + id), false);
+                                    return 1;
+                                }))))
+                .then(Commands.literal("menu").executes(c -> {
+                    if (!(c.getSource().getEntity() instanceof net.minecraft.server.level.ServerPlayer sp)) return 0;
+                    var mine = CompanionChat.companionOf(sp);
+                    if (mine.isPresent()) ActionMenu.open(sp, mine.get()); else PrefsMenu.open(sp);
+                    return 1;
+                }))
+                .then(Commands.literal("status").executes(c -> {
+                    var src = c.getSource();
+                    for (var e : src.getLevel().getEntities(CompanionEntity.TYPE, x -> true)) {
+                        var inv = e.body().inventory();
+                        src.sendSuccess(() -> Component.literal(e.getName().getString() + " @ " + e.blockPosition().toShortString()
+                                + " goal=" + e.brain().goal() + (e.brain().idleDriven() ? " (idle chore)" : "") + " inv=" + inv + " | " + e.body().debug()), false);
+                    }
+                    return 1;
+                }))
+                .then(Commands.literal("why").then(Commands.argument("item", ResourceLocationArgument.id()).executes(c -> {
+                    // Everything the companion knows about getting an item: recipes and raw sources.
+                    String id = ResourceLocationArgument.getId(c, "item").toString();
+                    var k = KnowledgeLoader.KNOWLEDGE;
+                    c.getSource().sendSuccess(() -> Component.literal(id + ": " + k.recipesFor(id).size() + " recipes, " + k.sourcesFor(id).size() + " sources"), false);
+                    k.recipesFor(id).stream().limit(8).forEach(r -> c.getSource().sendSuccess(() -> Component.literal(" recipe " + r.id() + " [" + r.type() + "]"), false));
+                    k.sourcesFor(id).stream().limit(8).forEach(r -> c.getSource().sendSuccess(() -> Component.literal(" source " + r), false));
+                    return 1;
+                })))
+                .then(Commands.literal("export_items").requires(src -> src.hasPermission(2)).executes(c -> {
+                    // Item ids of this exact modpack, as training/eval vocabulary for a local model (tools/microllm).
+                    try {
+                        var f = Platform.configDir().resolve("playertwo").resolve("items.txt");
+                        java.nio.file.Files.createDirectories(f.getParent());
+                        java.nio.file.Files.write(f, KnowledgeLoader.ITEM_IDS);
+                        c.getSource().sendSuccess(() -> Component.literal("Wrote " + KnowledgeLoader.ITEM_IDS.size() + " item ids to " + f), false);
+                        return 1;
+                    } catch (Exception e) { c.getSource().sendFailure(Component.literal(e.toString())); return 0; }
+                }))
+                .then(Commands.literal("debug").executes(c -> debug(c.getSource()))
+                        .then(Commands.literal("on").requires(src -> src.hasPermission(2)).executes(c -> setDebug(c.getSource(), true)))
+                        .then(Commands.literal("off").requires(src -> src.hasPermission(2)).executes(c -> setDebug(c.getSource(), false)))
+                        .then(Commands.literal("trace").executes(c -> {
+                            DebugLog.tail(25).forEach(l -> c.getSource().sendSuccess(() -> Component.literal(l), false));
+                            return 1;
+                        }))
+                        .then(Commands.literal("snapshot").executes(c -> {
+                            for (var e : c.getSource().getLevel().getEntities(CompanionEntity.TYPE, x -> true))
+                                c.getSource().sendSuccess(() -> Component.literal(e.getName().getString() + ": " + e.body().debugSnapshot()), false);
+                            return 1;
+                        }))));
+    }
+
+    /** /companion pref <blacklist|whitelist|prefer|prefer_recipe|disable_recipe> <add|remove> <value> | list */
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> prefCommands() {
+        var root = Commands.literal("pref");
+        var p = PrefsStore.PREFS;
+        record L(String name, java.util.Collection<String> set) {}
+        for (L l : java.util.List.of(new L("blacklist", p.blacklist), new L("whitelist", p.whitelist), new L("prefer", p.preferred),
+                new L("prefer_recipe", p.preferredRecipes), new L("disable_recipe", p.disabledRecipes))) {
+            root.then(Commands.literal(l.name())
+                    .then(Commands.literal("add").then(Commands.argument("value", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                            .executes(c -> { String v = com.mojang.brigadier.arguments.StringArgumentType.getString(c, "value");
+                                if (!l.set().contains(v)) l.set().add(v);
+                                PrefsStore.save(); c.getSource().sendSuccess(() -> Component.literal(l.name() + " += " + v), false); return 1; })))
+                    .then(Commands.literal("remove").then(Commands.argument("value", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                            .executes(c -> { String v = com.mojang.brigadier.arguments.StringArgumentType.getString(c, "value");
+                                boolean had = l.set().remove(v);
+                                PrefsStore.save(); c.getSource().sendSuccess(() -> Component.literal(l.name() + " -= " + v + (had ? "" : " (wasn't set)")), false); return 1; })))
+                    .then(Commands.literal("list").executes(c -> { c.getSource().sendSuccess(() -> Component.literal(l.name() + ": " + l.set()), false); return 1; })));
+        }
+        return root;
+    }
+
+    private static int plan(CommandSourceStack src, String item, int count) {
+        Map<String, Integer> inv = new HashMap<>();
+        if (src.getEntity() instanceof net.minecraft.world.entity.player.Player p) {
+            for (ItemStack s : p.getInventory().items)
+                if (!s.isEmpty()) inv.merge(BuiltInRegistries.ITEM.getKey(s.getItem()).toString(), s.getCount(), Integer::sum);
+        }
+        Plan plan = new Planner(KnowledgeLoader.KNOWLEDGE, KnowledgeLoader.ADAPTERS, PrefsStore.PREFS, KnowledgeLoader.TOOLS, KnowledgeLoader.SEEN).plan(item, count, inv);
+        if (!plan.feasible()) {
+            src.sendFailure(Component.literal("No known route to " + item + "."));
+            return 0;
+        }
+        src.sendSuccess(() -> Component.literal("Plan for " + count + " x " + item + " (cost " + Math.round(plan.cost()) + "):"), false);
+        int n = 1;
+        for (Step s : plan.steps()) {
+            String line = s instanceof Step.Gather g
+                    ? "gather " + g.count() + " " + g.item() + " from " + g.source().id() + (g.source().tool() != null ? " [" + g.source().tool() + "]" : "")
+                    : "craft " + ((Step.Craft) s).runs() + "x " + ((Step.Craft) s).recipe().id() + " (" + ((Step.Craft) s).support().mode().name().toLowerCase(Locale.ROOT) + ")";
+            int idx = n++;
+            src.sendSuccess(() -> Component.literal(" " + idx + ". " + line), false);
+        }
+        return plan.steps().size();
+    }
+
+    private static int setDebug(CommandSourceStack src, boolean on) {
+        SettingsStore.SETTINGS.debug = on;
+        SettingsStore.save();
+        src.sendSuccess(() -> Component.literal("Debug " + (on ? "on: tracing to logs/playertwo-debug.log" : "off")), true);
+        return 1;
+    }
+
+    private static int debug(CommandSourceStack src) {
+        var unc = KnowledgeLoader.ADAPTERS.uncovered(KnowledgeLoader.SEEN_TYPES);
+        src.sendSuccess(() -> Component.literal(KnowledgeLoader.KNOWLEDGE.recipeCount() + " recipes; adapters: "
+                + KnowledgeLoader.ADAPTERS.mods() + "; unsupported recipe types: " + (unc.isEmpty() ? "none" : unc)), false);
+        return 1;
+    }
+}

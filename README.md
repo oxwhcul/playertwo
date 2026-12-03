@@ -1,0 +1,42 @@
+# Player Two
+
+An AI companion that plays alongside you ("player 2"), in single- and multiplayer, with data-driven support for modded resources and mechanics.
+
+> NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+## What it does
+- A real mob (`playertwo:companion`) with its own 45-slot inventory, saved with the world.
+- **Planner**: backward-chains through every recipe the game has loaded (vanilla and modded), world drops (blocks, mobs, bucket/fluid interactions), tool tiers, stations (furnace, cutting board, cooking pot...) and fuel. It uses what it already carries first, preferring whichever alternative it has most of.
+- **Idle chores**: with nothing to do it punches trees and keeps a stock of logs. `farm` harvests ripe crops and replants them.
+- **Chat**: `p2 get 3 cobblestone`, `companion follow`, `p2 farm`... Unknown phrasing goes to an optional LLM (settings below); the model only picks a goal, the local planner does the work.
+- **Right-click the companion** for its backpack (45 slots) with action tabs along the top: follow, stay, guard, farm, get, unload, preferences, autonomy, auto-loot. The title shows what it's doing. **Shift+right-click** the companion and then open a container to have it unload into that container. Companions are named Player Two, Player 3, Player 4… and each gets one of 16 generated skins.
+- **Auto-loot**: what it mines or kills goes straight into its inventory in the same tick, so no item entities are spawned, tracked or synced. It runs after the break/kill has finished, so loot modifiers and other mods' drop logic are already applied; anything it can't hold or isn't allowed to take is left as a normal drop.
+- **Unload**: the menu's Unload button (or "unload" in chat) walks to the container you're looking at, or the nearest one, and stores everything except tools, armour and one stack of its scaffolding block.
+- **Climbing and finishing jobs**: it pillars up with scaffolding blocks to reach high targets (and takes the pillar down after), cuts through leaves in the way instead of reaching through them, and finishes the whole tree before moving on.
+- **Plays fair**: it only targets blocks it could see. With nothing in sight it stairs down to the ore's usual depth and branch mines (1x2 tunnels, side branches every third block).
+- **Debug**: Debug tracing is on by default for now (`/companion debug off` to stop); it writes a trace (goals, plans, steps, stuck events) to `logs/playertwo-debug.log`; `debug trace` and `debug snapshot` show the latest in chat. A watchdog aborts a job after 5 s without movement, loot or digging progress.
+- **Preferences** (blacklist/whitelist, preferred materials, preferred/disabled recipes): `/companion menu` opens a chest-style editor that works with unmodified clients; `/companion pref ...` does the same by command. Saved to `config/playertwo/preferences.json`.
+
+## Mod support
+Recipes, tags and loot tables are read from the running game, so most mods work with no help. A mod's custom recipe types need an *adapter pack*: a JSON file at `data/<namespace>/playertwo_adapters/<mod>.json` (datapacks and modpacks can ship or override these). `/companion debug` lists recipe types that have no adapter yet. Bundled: vanilla and Farmer's Delight.
+
+## Settings (`config/playertwo/settings.json`)
+- `autonomy`: `ALWAYS` (default), `OWNER_ONLY`, `COMMANDED_ONLY` (never starts chores; set this on servers that restrict automation).
+- `auto_loot` (default `true`): the deposit-on-break behaviour above.
+- `llm`: `json_mode` (default `true`; asks OpenAI-compatible servers for JSON-only output), `protocol` (`openai` for Ollama/LM Studio/vLLM, or `anthropic`), `endpoint`, `model`, `api_key_env` (the key is read from that environment variable and never written to disk). Disabled while `endpoint` is empty.
+
+## Local language model
+`tools/microllm/` generates training data from your pack's item list, tunes a 0.3-0.5 B model to map chat to goals, and scores it. See its README; no trained model ships yet.
+
+## Building
+NeoForge on a machine with about 4 GiB available: the NeoForm decompile step launches Vineflower with a fixed 4 GiB heap and gets killed. Cap every JVM below that with `_JAVA_OPTIONS=-Xmx3g` (the JVM applies it after the command line, so it wins) and the build completes (~6 min, `-PlowMem` not needed). 2g is too little (Vineflower reports out of memory).
+`./gradlew :fabric-1.21.1:build :fabric-1.20.1:build` (JDK 25 runs Gradle; toolchains 21 and 17 compile).
+- NeoForge 1.21.1: `./gradlew -PlowMem :neoforge-1.21.1:build` compiles without decompiling Minecraft (needs a previous NeoForm run's deobfuscated jar in the Gradle cache or `-PmojmapJar=`); the default path uses ModDevGradle and needs about 4 GB of heap for its decompile step.
+- Forge 1.20.1: written, not built in CI-free dev containers; enable with `-PwithForge`.
+- 26.x: Gradle wiring only; enable with `-Pwith26` (about 77 source-level API breaks remain).
+- Dev runs with real mods: `-PtestMods-1.21.1=farmers-delight-refabricated:1.21.1-3.3.6` (resolved from Modrinth's maven; never shipped).
+
+Layers: `core` (pure Java, no Minecraft) + `mc-common` (version-agnostic game code) + `compat-<mc>` (one class per Minecraft version) + `platform-<loader>`.
+
+## Rights
+Copyright (c) 2026 oxwhcul. All rights reserved. This repository is public for viewing only; no licence is granted to copy, modify, redistribute or reuse the code or assets.

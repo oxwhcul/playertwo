@@ -1,0 +1,104 @@
+{
+  "parent": "item/generated",
+  "textures": {
+    "layer0": "minecraft:item/paper"
+  },
+  "overrides": [
+    {
+      "predicate": {
+        "custom_model_data": 1
+      },
+      "model": "playertwo:item/icon_follow"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 2
+      },
+      "model": "playertwo:item/icon_stay"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 3
+      },
+      "model": "playertwo:item/icon_guard"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 4
+      },
+      "model": "playertwo:item/icon_farm"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 5
+      },
+      "model": "playertwo:item/icon_get"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 6
+      },
+      "model": "playertwo:item/icon_backpack"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 7
+      },
+      "model": "playertwo:item/icon_prefs"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 8
+      },
+      "model": "playertwo:item/icon_unload"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 9
+      },
+      "model": "playertwo:item/icon_status"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 10
+      },
+      "model": "playertwo:item/icon_autonomy"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 11
+      },
+      "model": "playertwo:item/icon_loot"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 12
+      },
+      "model": "playertwo:item/icon_blacklist"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 13
+      },
+      "model": "playertwo:item/icon_whitelist"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 14
+      },
+      "model": "playertwo:item/icon_preferred"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 15
+      },
+      "model": "playertwo:item/icon_recipe_preferred"
+    },
+    {
+      "predicate": {
+        "custom_model_data": 16
+      },
+      "model": "playertwo:item/icon_recipe_disabled"
+    }
+  ]
+}

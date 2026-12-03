@@ -1,0 +1,1083 @@
+package dev.playertwo.mc;
+
+import dev.playertwo.core.adapter.RecipeSupport;
+import dev.playertwo.core.brain.*;
+import dev.playertwo.core.knowledge.Ingredient;
+import dev.playertwo.core.knowledge.Recipe;
+import dev.playertwo.core.knowledge.Source;
+import java.util.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Physical implementation of {@link Body} on 1.21.1: pathing, mining, fighting, hand crafting and furnace use.
+ * Each call is one tick of work; long jobs keep their progress between calls.
+ */
+final class EntityBody implements Body {
+    private static final double REACH_SQ = 3.6 * 3.6;
+    private static final int SCAN_RADIUS = 20;
+    private static final int GIVE_UP_TICKS = 20 * 45;
+
+    private final CompanionEntity me;
+    private int idleTicks, lastOwnerMove;
+    private Vec3 lastOwnerPos = Vec3.ZERO;
+    private int scanCooldown, seenCooldown, attackCooldown;
+
+    /** Progress for the gather step currently running. */
+    private String jobKey;
+    private int jobBaseline, jobTicks;
+    private BlockPos target;
+    private float mining;
+    private final Map<String, Boolean> warned = new HashMap<>();
+    private BlockPos station;
+    private final Map<BlockPos, Integer> skipUntil = new HashMap<>();
+    private double bestDist;
+    private int noProgress;
+    private int stationPhase, stationWait;
+
+    EntityBody(CompanionEntity me) { this.me = me; }
+
+    private ServerLevel level() { return (ServerLevel) me.level(); }
+
+    String debug() {
+        return "job=" + jobKey + " target=" + (target == null ? "none" : target.toShortString()) + " navDone=" + me.getNavigation().isDone()
+                + " onGround=" + me.onGround() + " inWater=" + me.isInWater() + " idleTicks=" + idleTicks + " scanCd=" + scanCooldown
+                + " blockBelow=" + level().getBlockState(me.blockPosition().below()).getBlock().getDescriptionId()
+                + " skipped=" + skipUntil.size() + " noProgress=" + noProgress + " absorbed=" + absorbed + " noAi=" + me.isNoAi() + " mainhand=" + me.getMainHandItem();
+    }
+
+    // ---- per-tick housekeeping -------------------------------------------------
+
+    private LivingEntity lastFought;
+
+    @Override
+    public void debug(String line) { dbg(line); }
+
+    private String lastDbg = ""; private int lastDbgTick = -1000, suppressed;
+
+    /** Same line again within 5 s is counted, not repeated, so a stuck loop doesn't bury the log. */
+    private void dbg(String line) {
+        if (line.equals(lastDbg) && me.tickCount - lastDbgTick < 100) { suppressed++; return; }
+        if (suppressed > 0) DebugLog.log(me.getName().getString(), "(previous line repeated " + suppressed + " more times)");
+        suppressed = 0; lastDbg = line; lastDbgTick = me.tickCount;
+        DebugLog.log(me.getName().getString(), line);
+    }
+
+    // ---- watchdog: notice it's going nowhere --------------------------------------------
+
+    private static final int STUCK_TICKS = 100; // 5 s of work with no movement, loot or digging progress
+    private BlockPos wdAnchor;
+    private int wdProgressTick, wdWorkTick = -1000, wdInv = -1, stuckLevel;
+    private float wdMining;
+    private boolean stuckFlag;
+
+    private void markWork() { wdWorkTick = me.tickCount; if (stuckFlag) stuckFlag = false; }
+
+    /** True once if the watchdog decided this job is hopeless; the brain gets FAILED and re-plans. */
+    private boolean stuckAbort() {
+        markWork();
+        if (!pendingAbort) return false;
+        pendingAbort = false; endJob(); releaseStation();
+        return true;
+    }
+
+    private boolean pendingAbort;
+
+    private void watchdog() {
+        int t = me.tickCount;
+        if (t - wdWorkTick > 5) { wdProgressTick = t; wdAnchor = me.blockPosition(); stuckLevel = 0; return; } // not working on anything
+        int inv = 0;
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) inv += me.inventory.getItem(i).getCount();
+        boolean moved = wdAnchor == null || me.blockPosition().distSqr(wdAnchor) > 4;
+        boolean gained = inv != wdInv, dug = mining != wdMining && mining > 0;
+        if (moved) { wdAnchor = me.blockPosition(); }
+        if (moved || gained || dug || station != null) { wdProgressTick = t; }
+        if (gained) stuckLevel = 0;
+        wdInv = inv; wdMining = mining;
+        if (t - wdProgressTick < STUCK_TICKS) return;
+        wdProgressTick = t; stuckLevel++;
+        dbg("STUCK level " + stuckLevel + ": " + debugSnapshot());
+        me.getNavigation().stop();
+        giveUp(); wanderTo = null; pillarBase = null;
+        if (stuckLevel >= 2) pendingAbort = true; // second strike: let the brain re-plan (it reports "stuck" after three)
+        else if (me.onGround()) me.getJumpControl().jump();
+    }
+
+    String debugSnapshot() {
+        return "pos=" + me.blockPosition().toShortString() + " target=" + (target == null ? "none" : target.toShortString()) + " detour=" + (detour == null ? "none" : detour.toShortString())
+                + " nav=" + (me.getNavigation().isDone() ? "idle" : "moving") + " onGround=" + me.onGround() + " inWater=" + me.isInWater() + " mining=" + mining
+                + " station=" + station + " scaffold=" + scaffold.size() + " skipped=" + skipUntil.size() + " hand=" + me.getMainHandItem() + " inv=" + inventory();
+    }
+
+    void tickServer() {
+        ServerPlayer owner = me.ownerPlayer();
+        if (owner != null) {
+            Vec3 p = owner.position();
+            if (p.distanceToSqr(lastOwnerPos) > 0.04) { lastOwnerPos = p; lastOwnerMove = me.tickCount; }
+            idleTicks = me.tickCount - lastOwnerMove;
+        } else {
+            idleTicks = Integer.MAX_VALUE / 2; // no owner: free to work on its own
+        }
+        if (lastFought != null && !lastFought.isAlive()) { absorbFresh(lastFought.getBoundingBox().inflate(4.0)); lastFought = null; }
+        // The brain may stop calling craft() once the item count is met; tidy up a station left standing.
+        if (station != null && me.tickCount - lastStationTick > 10) releaseStation();
+        watchdog();
+        if (me.tickCount % 200 == 0 && DebugLog.on()) dbg("snapshot " + debugSnapshot());
+        pickUpItems();
+        if (--seenCooldown <= 0) { seenCooldown = 100; scanSeen(); }
+        if (attackCooldown > 0) attackCooldown--;
+    }
+
+    /**
+     * Deposit what a break or kill just spawned straight into the inventory, skipping the item entity's whole
+     * lifecycle (spawn packet, physics, walk-over pickup). Only items born this tick or the last are taken, from one
+     * small box query per event, so mod-specific drops (loot modifiers, vein miners, custom break hooks) are
+     * included because they have already happened. Whatever doesn't fit or isn't allowed stays on the ground.
+     */
+    void absorbFresh(net.minecraft.world.phys.AABB box) {
+        if (!SettingsStore.SETTINGS.autoLoot) return;
+        for (ItemEntity ie : level().getEntitiesOfClass(ItemEntity.class, box, e -> e.isAlive() && e.tickCount <= 2)) {
+            ItemStack stack = ie.getItem();
+            if (!PrefsStore.PREFS.allowed(idOf(stack))) continue;
+            ItemStack rest = me.inventory.addItem(stack.copy());
+            absorbed += stack.getCount() - rest.getCount();
+            if (rest.isEmpty()) ie.discard(); else ie.setItem(rest);
+        }
+    }
+
+    private int absorbed; // items deposited straight into the inventory (shown by /companion status)
+
+    private void pickUpItems() {
+        for (ItemEntity ie : level().getEntitiesOfClass(ItemEntity.class, me.getBoundingBox().inflate(2.0, 1.0, 2.0), e -> !e.hasPickUpDelay() && e.isAlive())) {
+            ItemStack stack = ie.getItem();
+            if (!PrefsStore.PREFS.allowed(idOf(stack))) continue;
+            ItemStack rest = me.inventory.addItem(stack.copy());
+            if (rest.isEmpty()) ie.discard(); else ie.setItem(rest);
+        }
+    }
+
+    /** Count blocks around the companion so the planner knows what's really nearby. */
+    private void scanSeen() {
+        Map<String, Integer> counts = new HashMap<>();
+        BlockPos c = me.blockPosition();
+        int r = 12;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = -r; x <= r; x++) for (int y = -r / 2; y <= r; y++) for (int z = -r; z <= r; z++) {
+            BlockState s = level().getBlockState(m.set(c.getX() + x, c.getY() + y, c.getZ() + z));
+            if (!s.isAir() && exposed(m)) counts.merge(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString(), 1, Integer::sum);
+        }
+        for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, me.getBoundingBox().inflate(24))) {
+            if (e != me) counts.merge(CompanionEntity.typeId(e), 1, Integer::sum);
+        }
+        KnowledgeLoader.SEEN.replace(counts);
+    }
+
+    // ---- Body -------------------------------------------------------------------
+
+    @Override
+    public Map<String, Integer> inventory() {
+        Map<String, Integer> inv = new HashMap<>();
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (!s.isEmpty()) inv.merge(idOf(s), s.getCount(), Integer::sum);
+        }
+        return inv;
+    }
+
+    private int count(String item) { return inventory().getOrDefault(item, 0); }
+
+    private static String idOf(ItemStack s) { return BuiltInRegistries.ITEM.getKey(s.getItem()).toString(); }
+
+    @Override
+    public int ownerIdleTicks() { return idleTicks; }
+
+    @Override
+    public void say(String message) {
+        ServerPlayer owner = me.ownerPlayer();
+        Component c = Component.literal("<" + me.getName().getString() + "> " + message);
+        if (owner != null) owner.sendSystemMessage(c);
+        else level().getServer().getPlayerList().broadcastSystemMessage(c, false);
+    }
+
+    @Override
+    public Status followOwner(double comfortable) {
+        ServerPlayer owner = me.ownerPlayer();
+        if (owner == null || owner.level() != me.level()) return Status.RUNNING;
+        double d = me.distanceToSqr(owner);
+        if (d > 30 * 30) { me.teleportTo(owner.getX(), owner.getY(), owner.getZ()); me.getNavigation().stop(); }
+        else if (d > comfortable * comfortable) me.getNavigation().moveTo(owner, 1.1);
+        else me.getNavigation().stop();
+        me.getLookControl().setLookAt(owner);
+        return Status.RUNNING;
+    }
+
+    @Override
+    public Status stay() { me.getNavigation().stop(); return Status.RUNNING; }
+
+    @Override
+    public Status guardOwner() {
+        followOwner(5.0);
+        ServerPlayer owner = me.ownerPlayer();
+        Vec3 c = owner != null ? owner.position() : me.position();
+        LivingEntity threat = level().getEntitiesOfClass(LivingEntity.class, new net.minecraft.world.phys.AABB(c, c).inflate(10),
+                e -> e instanceof Enemy && e.isAlive()).stream().min(Comparator.comparingDouble(me::distanceToSqr)).orElse(null);
+        if (threat != null) fight(threat);
+        return Status.RUNNING;
+    }
+
+    // ---- gathering ----------------------------------------------------------------
+
+    @Override
+    public Status gather(String item, int count, Source source) {
+        if (stuckAbort()) return Status.FAILED;
+        String key = item + "|" + count + "|" + source.id();
+        if (!key.equals(jobKey)) { jobKey = key; jobBaseline = count(item); jobTicks = 0; target = null; mining = 0; }
+        if (count(item) - jobBaseline >= count) { endJob(); return Status.SUCCESS; }
+        if (++jobTicks > GIVE_UP_TICKS) { endJob(); return Status.FAILED; }
+        switch (source.kind()) {
+            case BLOCK: return mineStep(source);
+            case MOB: return huntStep(source);
+            case INTERACT: return interactStep(source, item);
+            default:
+                if (warned.put(source.kind().name(), true) == null) say("I can't do " + source.kind().name().toLowerCase(Locale.ROOT) + " sources yet.");
+                endJob();
+                return Status.FAILED;
+        }
+    }
+
+    private void endJob() { jobKey = null; target = null; mining = 0; me.getNavigation().stop(); }
+
+    private Status mineStep(Source src) {
+        Block block = BuiltInRegistries.BLOCK.get(Compat.id(src.id()));
+        if (detour != null && level().getBlockState(detour).isAir()) { detour = null; mining = 0; }
+        if (target != null && !level().getBlockState(target).is(block)) { target = null; detour = null; mining = 0; }
+        if (target == null) {
+            if (--scanCooldown > 0) { if (prospecting(src.id())) prospect(block, src.id()); return Status.RUNNING; } // keep digging between looks around
+            scanCooldown = 20;
+            skipUntil.values().removeIf(t -> t < me.tickCount);
+            if (approachDrops()) return Status.RUNNING; // collect what we just broke before digging more
+            target = findBlock(block);
+            bestDist = Double.MAX_VALUE; noProgress = 0;
+            if (target == null) {
+                if (prospect(block, src.id())) return Status.RUNNING; // nothing in sight: dig where it's found, the way a player would
+                dbg("no reachable " + src.id() + " in sight; wandering"); wander(); return Status.RUNNING;
+            }
+            dbg("target " + src.id() + " at " + target.toShortString());
+        }
+        BlockPos work = detour != null ? detour : target;
+        Vec3 center = Vec3.atCenterOf(work);
+        me.getLookControl().setLookAt(center.x, center.y, center.z);
+        double dist = me.getEyePosition().distanceToSqr(center);
+        if (dist > REACH_SQ) {
+            // Give up on blocks we can't get closer to (walled off, across water...) for a while.
+            if (dist < bestDist - 0.25) { bestDist = dist; noProgress = 0; } else if (++noProgress > 60) { giveUp(); return Status.RUNNING; }
+            if (me.getNavigation().isDone()) {
+                var path = me.getNavigation().createPath(work, 1);
+                if (path == null) {
+                    if (climbToward(work)) { noProgress = 0; return Status.RUNNING; } // too high to walk to: build up
+                    giveUp(); return Status.RUNNING;
+                }
+                if (!me.getNavigation().moveTo(path, 1.0) || me.getNavigation().isDone())
+                    me.getMoveControl().setWantedPosition(center.x, me.getY(), center.z, 1.0); // path ended short of reach: walk the last bit
+            }
+            return Status.RUNNING;
+        }
+        me.getNavigation().stop();
+        if (detour == null) {
+            BlockPos blocker = obstruction(target);
+            if (blocker != null) { dbg("clearing " + BuiltInRegistries.BLOCK.getKey(level().getBlockState(blocker).getBlock()) + " at " + blocker.toShortString() + " in front of " + target.toShortString()); detour = blocker; mining = 0; work = blocker; } // cut through the leaves instead of reaching through them
+        }
+        BlockState state = level().getBlockState(work);
+        ServerPlayer fake = Platform.fakePlayer(level());
+        ItemStack tool = equipBestTool(state);
+        fake.setPos(me.getX(), me.getY(), me.getZ());
+        fake.setOnGround(true); // otherwise the fake player mines at a fifth of normal speed
+        fake.setItemInHand(InteractionHand.MAIN_HAND, tool);
+        if (detour != null && state.getDestroySpeed(level(), work) < 0) { giveUp(); return Status.RUNNING; }
+        // Without the right tool a block that needs one yields nothing; fail fast so the planner re-plans with a tool.
+        if (detour == null && state.requiresCorrectToolForDrops() && !tool.isCorrectToolForDrops(state)) { endJob(); return Status.FAILED; }
+        mining += state.getDestroyProgress(fake, level(), work);
+        me.swing(InteractionHand.MAIN_HAND);
+        level().destroyBlockProgress(me.getId(), work, Math.min(9, (int) (mining * 10)));
+        if (mining >= 1f) {
+            level().destroyBlockProgress(me.getId(), work, -1);
+            fake.gameMode.destroyBlock(work);
+            absorbFresh(new net.minecraft.world.phys.AABB(work).inflate(4.0));
+            if (state.is(BlockTags.LOGS)) { lastLog = work; treeAnchor = work; tidyTicks = 0; }
+            if (tool.isEmpty()) cleanEmpty();
+            if (detour != null) detour = null; else target = null;
+            mining = 0;
+        }
+        return Status.RUNNING;
+    }
+
+    private void giveUp() {
+        if (target != null) { dbg("give up on " + target.toShortString() + " (skip 30s)"); skipUntil.put(target, me.tickCount + 600); }
+        target = null; detour = null; mining = 0;
+    }
+
+    /** First solid block between the eyes and the target that isn't the target itself (leaves in front of a log), if we may break it. */
+    private BlockPos obstruction(BlockPos t) {
+        var hit = level().clip(new net.minecraft.world.level.ClipContext(me.getEyePosition(), Vec3.atCenterOf(t),
+                net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, me));
+        if (hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || hit.getBlockPos().equals(t)) return null;
+        BlockPos p = hit.getBlockPos(); BlockState st = level().getBlockState(p);
+        if (st.isAir() || st.getDestroySpeed(level(), p) < 0 || !PrefsStore.PREFS.mayBreak(BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString())) return null;
+        return p;
+    }
+
+    // ---- no x-ray: only what a player could see ---------------------------------------------
+
+    /** True if any face of the block touches something see-through (air, leaves, glass, water...). */
+    private boolean exposed(BlockPos p) {
+        for (net.minecraft.core.Direction d : net.minecraft.core.Direction.values()) if (!level().getBlockState(p.relative(d)).canOcclude()) return true;
+        return false;
+    }
+
+    /** An exposed face with a clear line (leaves count as see-through) from our eyes. */
+    private boolean visible(BlockPos p) {
+        if (!exposed(p)) return false;
+        Vec3 eye = me.getEyePosition();
+        if (eye.distanceToSqr(Vec3.atCenterOf(p)) < 2.0) return true;
+        for (net.minecraft.core.Direction d : net.minecraft.core.Direction.values()) {
+            if (level().getBlockState(p.relative(d)).canOcclude()) continue;
+            Vec3 face = Vec3.atCenterOf(p).add(d.getStepX() * 0.45, d.getStepY() * 0.45, d.getStepZ() * 0.45);
+            var hit = level().clip(new net.minecraft.world.level.ClipContext(eye, face, net.minecraft.world.level.ClipContext.Block.VISUAL, net.minecraft.world.level.ClipContext.Fluid.NONE, me));
+            if (hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS || hit.getBlockPos().equals(p)) return true;
+        }
+        return false;
+    }
+
+    // ---- prospecting: stair down to the ore's level, then branch mine ------------------------
+
+    /**
+     * Branch mining as a player does it: a staircase down to the depth the ore is found at, then 1x2 tunnels along a spine with a
+     * side branch every third block (two solid blocks between neighbouring tunnels, so every branch exposes fresh stone).
+     * Whatever becomes visible is mined by the normal path; this only decides where to dig next.
+     */
+    private String prospectId = "";
+    private int prospectY, prospectCyc, prospectK, prospectAdvances, prospectBlocked, lastProspectTick = -1000;
+    private net.minecraft.core.Direction pdir = net.minecraft.core.Direction.NORTH;
+    private BlockPos prospectCursor;
+
+    private boolean prospecting(String id) { return id.equals(prospectId) && me.tickCount - lastProspectTick < 400 && prospectBlocked < 8 && prospectAdvances < 600; }
+
+    private boolean prospect(Block block, String blockId) {
+        BlockState def = block.defaultBlockState();
+        var lvl = KnowledgeLoader.ADAPTERS.oreLevel(blockId);
+        boolean stoneLike = def.is(BlockTags.BASE_STONE_OVERWORLD) || def.is(BlockTags.STONE_ORE_REPLACEABLES) || def.is(BlockTags.DEEPSLATE_ORE_REPLACEABLES);
+        if (lvl.isEmpty() && !stoneLike) return false; // surface things (logs, crops) are found by walking, not digging
+        if (!prospecting(blockId)) {
+            if (!blockId.equals(prospectId) || me.tickCount - lastProspectTick >= 400) {
+                int surface = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, me.getBlockX(), me.getBlockZ());
+                prospectY = lvl.isPresent() ? lvl.getAsInt() : surface - 7;
+                prospectY = Math.max(prospectY, level().getMinBuildHeight() + 2);
+                prospectCyc = 0; prospectK = 0; prospectAdvances = 0; prospectBlocked = 0; prospectCursor = null;
+                dbg("prospecting " + blockId + ": branch level y=" + prospectY + " from y=" + me.getBlockY());
+            }
+            prospectId = blockId;
+            if (prospectBlocked >= 8 || prospectAdvances >= 600) return false;
+        }
+        lastProspectTick = me.tickCount;
+        BlockPos p = me.blockPosition();
+        if (p.getY() > prospectY + 1) return stairDown(p);
+        return branch(p);
+    }
+
+    private enum Dig { DONE, WORKING, BLOCKED }
+
+    private boolean unsafe(BlockPos cell) {
+        if (!level().getFluidState(cell).isEmpty()) return true;
+        for (net.minecraft.core.Direction d : net.minecraft.core.Direction.values()) if (!level().getFluidState(cell.relative(d)).isEmpty()) return true;
+        return false;
+    }
+
+    /** Break one adjacent block with the best tool; false while it's still in progress. */
+    private boolean mineCell(BlockPos cell) {
+        BlockState st = level().getBlockState(cell);
+        if (st.isAir() || !st.getFluidState().isEmpty()) return true;
+        Vec3 c = Vec3.atCenterOf(cell);
+        me.getLookControl().setLookAt(c.x, c.y, c.z);
+        ServerPlayer fake = Platform.fakePlayer(level());
+        ItemStack tool = equipBestTool(st);
+        fake.setPos(me.getX(), me.getY(), me.getZ()); fake.setOnGround(true);
+        fake.setItemInHand(InteractionHand.MAIN_HAND, tool);
+        mining += st.getDestroyProgress(fake, level(), cell);
+        me.swing(InteractionHand.MAIN_HAND);
+        level().destroyBlockProgress(me.getId(), cell, Math.min(9, (int) (mining * 10)));
+        if (mining < 1f) return false;
+        level().destroyBlockProgress(me.getId(), cell, -1);
+        fake.gameMode.destroyBlock(cell);
+        absorbFresh(new net.minecraft.world.phys.AABB(cell).inflate(3.0));
+        if (tool.isEmpty()) cleanEmpty();
+        mining = 0;
+        return true;
+    }
+
+    /** Clear the cells in order (stopping at lava, water or bedrock), then walk into {@code dest}. */
+    private Dig digCells(java.util.List<BlockPos> cells, BlockPos dest) {
+        for (BlockPos cell : cells) {
+            BlockState st = level().getBlockState(cell);
+            if (st.isAir()) continue;
+            if (unsafe(cell) || st.getDestroySpeed(level(), cell) < 0) return Dig.BLOCKED;
+            if (!mineCell(cell)) return Dig.WORKING;
+        }
+        if (unsafe(dest)) return Dig.BLOCKED;
+        Vec3 c = Vec3.atBottomCenterOf(dest);
+        if (me.position().distanceToSqr(c) < 0.6) return Dig.DONE;
+        if (me.getNavigation().isDone() && !me.getNavigation().moveTo(c.x, c.y, c.z, 1.0)) me.getMoveControl().setWantedPosition(c.x, c.y, c.z, 1.0);
+        return Dig.WORKING;
+    }
+
+    private void torchIfDark(BlockPos p) {
+        if (prospectAdvances % 7 != 6 || count("minecraft:torch") == 0) return;
+        if (level().getBlockState(p).isAir() && level().getBlockState(p.below()).isSolid()) {
+            level().setBlock(p, net.minecraft.world.level.block.Blocks.TORCH.defaultBlockState(), 3);
+            removeItems("minecraft:torch", 1);
+        }
+    }
+
+    /** One step of a diagonal staircase: clear the two blocks ahead and the one below that, then step down into it. */
+    private boolean stairDown(BlockPos p) {
+        BlockPos a = p.relative(pdir);
+        Dig r = digCells(java.util.List.of(a.above(), a, a.below()), a.below());
+        if (r == Dig.DONE) { prospectAdvances++; torchIfDark(p); }
+        else if (r == Dig.BLOCKED) { dbg("stair blocked at " + a.toShortString() + " heading " + pdir); pdir = pdir.getClockWise(); prospectBlocked++; }
+        return true;
+    }
+
+    /** Spine of 3, then a 12-long branch each side with the walk back to the spine in between; repeat. */
+    private boolean branch(BlockPos p) {
+        if (prospectCursor == null) { prospectCursor = p; prospectCyc = 0; prospectK = 0; }
+        boolean spine = prospectCyc == 0, left = prospectCyc == 1, right = prospectCyc == 3, back = prospectCyc == 2 || prospectCyc == 4;
+        net.minecraft.core.Direction d = spine ? pdir : left ? pdir.getCounterClockWise() : pdir.getClockWise();
+        int len = spine ? 3 : 12;
+        if (back) {
+            Vec3 c = Vec3.atBottomCenterOf(prospectCursor);
+            if (me.position().distanceToSqr(c) < 2.5) { prospectCyc = (prospectCyc + 1) % 5; prospectK = 0; return true; }
+            if (me.getNavigation().isDone() && !me.getNavigation().moveTo(c.x, c.y, c.z, 1.0)) me.getMoveControl().setWantedPosition(c.x, c.y, c.z, 1.0);
+            return true;
+        }
+        if (prospectK >= len) {
+            if (spine) prospectCursor = p;
+            prospectCyc = (prospectCyc + 1) % 5; prospectK = 0; dbg("branch segment done; next " + prospectCyc);
+            return true;
+        }
+        BlockPos f = p.relative(d);
+        Dig r = digCells(java.util.List.of(f, f.above()), f);
+        if (r == Dig.DONE) { prospectK++; prospectAdvances++; torchIfDark(p); }
+        else if (r == Dig.BLOCKED) {
+            dbg("tunnel blocked at " + f.toShortString() + " heading " + d + " (segment " + prospectCyc + ")");
+            prospectBlocked++;
+            if (spine) pdir = pdir.getClockWise(); else prospectK = len; // a branch just ends; the spine turns
+        }
+        return true;
+    }
+
+    // ---- climbing: build a pillar under ourselves --------------------------------------
+
+    private final Deque<BlockPos> scaffold = new ArrayDeque<>();
+    private BlockPos detour, pillarBase, lastLog, treeAnchor;
+    private int pillarSince, tidyTicks;
+    private boolean warnedNoBlocks;
+
+    /** The target is above anything we can walk to: go to its foot, then jump-and-place blocks beneath us until it's in reach. */
+    private boolean climbToward(BlockPos t) {
+        if (t.getY() - me.getY() < 2.0) return false;
+        if (scaffoldItem() == null) {
+            if (!warnedNoBlocks) { warnedNoBlocks = true; say("I need some blocks to climb up there."); }
+            return false;
+        }
+        double h = Math.hypot(me.getX() - (t.getX() + 0.5), me.getZ() - (t.getZ() + 0.5));
+        if (h > 2.6) {
+            if (me.getNavigation().isDone()) {
+                BlockPos best = null; double bd = Double.MAX_VALUE;
+                for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    int nx = t.getX() + dir.getStepX(), nz = t.getZ() + dir.getStepZ();
+                    BlockPos g = new BlockPos(nx, level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, nx, nz), nz);
+                    double d = g.distSqr(me.blockPosition());
+                    if (d < bd) { bd = d; best = g; }
+                }
+                if (best == null || !me.getNavigation().moveTo(best.getX() + 0.5, best.getY(), best.getZ() + 0.5, 1.0)) return false;
+            }
+            return true;
+        }
+        me.getNavigation().stop();
+        BlockPos above = me.blockPosition().above(2);
+        if (!level().getBlockState(above).isAir() && level().getBlockState(above).getDestroySpeed(level(), above) >= 0) { detour = above; return true; } // roof in the way
+        if (pillarBase == null) {
+            if (me.onGround()) { pillarBase = me.blockPosition(); pillarSince = me.tickCount; me.getJumpControl().jump(); }
+        } else if (me.getY() >= pillarBase.getY() + 1.0 && level().getBlockState(pillarBase).isAir()) {
+            String id = scaffoldItem();
+            if (id == null) { pillarBase = null; return false; }
+            level().setBlock(pillarBase, BuiltInRegistries.BLOCK.get(Compat.id(id)).defaultBlockState(), 3);
+            removeItems(id, 1);
+            scaffold.push(pillarBase);
+            pillarBase = null;
+        } else if (me.tickCount - pillarSince > 30) pillarBase = null; // the jump went nowhere; try again
+        return true;
+    }
+
+    /** Take the pillar back down (top first, so we step down one block at a time) and recover the blocks. */
+    private Status tearDownScaffold() {
+        BlockPos top = scaffold.peek();
+        if (!SCAFFOLD_BLOCKS.contains(BuiltInRegistries.BLOCK.getKey(level().getBlockState(top).getBlock()).toString())) { scaffold.pop(); return Status.RUNNING; }
+        Vec3 c = Vec3.atCenterOf(top);
+        if (me.getEyePosition().distanceToSqr(c) > REACH_SQ) {
+            if (me.getNavigation().isDone()) me.getNavigation().moveTo(c.x, c.y, c.z, 1.0);
+            return Status.RUNNING;
+        }
+        ServerPlayer fake = Platform.fakePlayer(level());
+        fake.setPos(me.getX(), me.getY(), me.getZ());
+        fake.setItemInHand(InteractionHand.MAIN_HAND, equipBestTool(level().getBlockState(top)));
+        fake.gameMode.destroyBlock(top);
+        absorbFresh(new net.minecraft.world.phys.AABB(top).inflate(3.0));
+        scaffold.pop();
+        return Status.RUNNING;
+    }
+
+    /** After the item count is met: finish the tree we were in, then take down any scaffolding. */
+    @Override
+    public Status tidyUp() {
+        markWork();
+        if (tidyTicks++ > 20 * 90) { treeAnchor = null; scaffold.clear(); tidyTicks = 0; return Status.SUCCESS; }
+        if (treeAnchor != null) {
+            BlockPos next = nextTreeLog();
+            if (next != null) {
+                if (!next.equals(target)) { target = next; detour = null; mining = 0; bestDist = Double.MAX_VALUE; noProgress = 0; }
+                Status st = mineStep(new Source(Source.Kind.BLOCK, BuiltInRegistries.BLOCK.getKey(level().getBlockState(next).getBlock()).toString(), 1, 1, null));
+                if (st == Status.FAILED) treeAnchor = null;
+                return Status.RUNNING;
+            }
+            treeAnchor = null;
+        }
+        if (!scaffold.isEmpty()) return tearDownScaffold();
+        tidyTicks = 0;
+        return Status.SUCCESS;
+    }
+
+    /** Lowest log connected to the one we just cut, within a tree's size of it. */
+    private BlockPos nextTreeLog() {
+        BlockPos a = treeAnchor;
+        Deque<BlockPos> queue = new ArrayDeque<>(); Set<BlockPos> seen = new HashSet<>();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = -2; x <= 2; x++) for (int y = -1; y <= 2; y++) for (int z = -2; z <= 2; z++) {
+            BlockPos p = a.offset(x, y, z);
+            if (level().getBlockState(p).is(BlockTags.LOGS) && seen.add(p)) queue.add(p);
+        }
+        BlockPos best = null;
+        while (!queue.isEmpty() && seen.size() < 300) {
+            BlockPos p = queue.poll();
+            if (!skipUntil.containsKey(p) && (best == null || p.getY() < best.getY() || p.getY() == best.getY() && p.distSqr(me.blockPosition()) < best.distSqr(me.blockPosition()))) best = p;
+            for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+                BlockPos q = p.offset(x, y, z);
+                if (Math.abs(q.getX() - a.getX()) <= 6 && Math.abs(q.getZ() - a.getZ()) <= 6 && q.getY() - a.getY() <= 24 && level().getBlockState(q).is(BlockTags.LOGS) && seen.add(q)) queue.add(q);
+            }
+        }
+        return best;
+    }
+
+    private BlockPos findBlock(Block block) {
+        BlockPos c = me.blockPosition(), best = null;
+        double bestD = Double.MAX_VALUE;
+        boolean logs = block.defaultBlockState().is(BlockTags.LOGS);
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = -SCAN_RADIUS; x <= SCAN_RADIUS; x++) for (int y = -SCAN_RADIUS / 2; y <= SCAN_RADIUS / 2; y++) for (int z = -SCAN_RADIUS; z <= SCAN_RADIUS; z++) {
+            m.set(c.getX() + x, c.getY() + y, c.getZ() + z);
+            if (!level().getBlockState(m).is(block) || skipUntil.containsKey(m)) continue;
+            // Prefer low blocks (trunk bases) and nearby ones.
+            double d = x * x + z * z + y * y + Math.max(0, y) * 4.0;
+            if (lastLog != null && logs && m.distSqr(lastLog) < 49) d *= 0.05; // finish the tree we're in before starting another
+            if (d < bestD && visible(m)) { bestD = d; best = m.immutable(); }
+        }
+        return best;
+    }
+
+    private BlockPos cropTarget;
+
+    @Override
+    public Status farm() {
+        if (stuckAbort()) return Status.FAILED;
+        if (cropTarget != null) {
+            var st = level().getBlockState(cropTarget);
+            if (!(st.getBlock() instanceof net.minecraft.world.level.block.CropBlock cb) || !cb.isMaxAge(st)) cropTarget = null;
+        }
+        if (cropTarget == null) {
+            if (--scanCooldown > 0) return Status.RUNNING;
+            scanCooldown = 20;
+            if (approachDrops()) return Status.RUNNING;
+            BlockPos c = me.blockPosition(); double bestD = Double.MAX_VALUE;
+            BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+            for (int x = -SCAN_RADIUS; x <= SCAN_RADIUS; x++) for (int y = -4; y <= 4; y++) for (int z = -SCAN_RADIUS; z <= SCAN_RADIUS; z++) {
+                m.set(c.getX() + x, c.getY() + y, c.getZ() + z);
+                var st = level().getBlockState(m);
+                if (st.getBlock() instanceof net.minecraft.world.level.block.CropBlock cb && cb.isMaxAge(st) && x * x + y * y + z * z < bestD) { bestD = x * x + y * y + z * z; cropTarget = m.immutable(); }
+            }
+            return cropTarget == null ? Status.FAILED : Status.RUNNING;
+        }
+        Vec3 center = Vec3.atCenterOf(cropTarget);
+        if (me.getEyePosition().distanceToSqr(center) > REACH_SQ) {
+            if (me.getNavigation().isDone()) me.getNavigation().moveTo(center.x, cropTarget.getY(), center.z, 1.0);
+            return Status.RUNNING;
+        }
+        me.getNavigation().stop();
+        var state = level().getBlockState(cropTarget);
+        var block = state.getBlock();
+        me.swing(InteractionHand.MAIN_HAND);
+        Platform.fakePlayer(level()).gameMode.destroyBlock(cropTarget);
+        absorbFresh(new net.minecraft.world.phys.AABB(cropTarget).inflate(3.0));
+        // Replant with the matching seed: from what we carry (auto-loot just put it there), else from the ground.
+        var seed = block.asItem();
+        if (!me.inventory.removeItemType(seed, 1).isEmpty()) { level().setBlock(cropTarget, block.defaultBlockState(), 3); cropTarget = null; return Status.RUNNING; }
+        for (ItemEntity ie : level().getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(cropTarget).inflate(2.0))) {
+            if (ie.getItem().is(seed) && ie.isAlive()) { ie.getItem().shrink(1); if (ie.getItem().isEmpty()) ie.discard(); level().setBlock(cropTarget, block.defaultBlockState(), 3); break; }
+        }
+        cropTarget = null;
+        return Status.RUNNING;
+    }
+
+    /**
+     * Use the consumed item (src.tool) on a living thing or a fluid source: milk a cow with a bucket, fill a bucket from water.
+     * Animals go through the real interaction, so modded entities with their own right-click behaviour work too.
+     */
+    private Status interactStep(Source src, String item) {
+        var rl = Compat.id(src.id());
+        var toolItem = BuiltInRegistries.ITEM.get(Compat.id(src.tool()));
+        int slot = -1;
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) if (me.inventory.getItem(i).is(toolItem)) { slot = i; break; }
+        if (slot < 0) { endJob(); return Status.FAILED; }
+        if (BuiltInRegistries.ENTITY_TYPE.containsKey(rl) && !BuiltInRegistries.BLOCK.containsKey(rl)) {
+            var type = BuiltInRegistries.ENTITY_TYPE.get(rl);
+            var near = level().getEntitiesOfClass(LivingEntity.class, me.getBoundingBox().inflate(SCAN_RADIUS), e -> e.getType() == type && e.isAlive());
+            if (near.isEmpty()) { wander(); return Status.RUNNING; }
+            var animal = near.stream().min(java.util.Comparator.comparingDouble(me::distanceToSqr)).get();
+            if (me.distanceToSqr(animal) > 4.0) { me.getNavigation().moveTo(animal, 1.0); return Status.RUNNING; }
+            me.getNavigation().stop();
+            ServerPlayer fake = Platform.fakePlayer(level());
+            fake.setPos(me.getX(), me.getY(), me.getZ());
+            ItemStack held = Compat.copyWithCount(me.inventory.getItem(slot), 1);
+            fake.setItemInHand(InteractionHand.MAIN_HAND, held);
+            var result = animal.interact(fake, InteractionHand.MAIN_HAND);
+            if (!result.consumesAction()) { endJob(); return Status.FAILED; }
+            me.swing(InteractionHand.MAIN_HAND);
+            me.inventory.removeItem(slot, 1);
+            ItemStack out = fake.getItemInHand(InteractionHand.MAIN_HAND);
+            fake.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            me.inventory.addItem(out.isEmpty() ? new ItemStack(BuiltInRegistries.ITEM.get(Compat.id(item))) : out);
+            return Status.RUNNING;
+        }
+        // Fluid source block: the block disappears, the container fills.
+        if (target != null && !level().getBlockState(target).getFluidState().isSource()) target = null;
+        if (target == null) {
+            if (--scanCooldown > 0) return Status.RUNNING;
+            scanCooldown = 20;
+            target = findBlock(BuiltInRegistries.BLOCK.get(rl));
+            while (target != null && !level().getBlockState(target).getFluidState().isSource()) { skipUntil.put(target, me.tickCount + 600); target = findBlock(BuiltInRegistries.BLOCK.get(rl)); }
+            if (target == null) { wander(); return Status.RUNNING; }
+        }
+        if (me.getEyePosition().distanceToSqr(Vec3.atCenterOf(target)) > REACH_SQ) {
+            if (me.getNavigation().isDone()) me.getNavigation().moveTo(target.getX() + 0.5, target.getY(), target.getZ() + 0.5, 1.0);
+            return Status.RUNNING;
+        }
+        me.getNavigation().stop(); me.swing(InteractionHand.MAIN_HAND);
+        level().setBlock(target, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 3);
+        me.inventory.removeItem(slot, 1);
+        me.inventory.addItem(new ItemStack(BuiltInRegistries.ITEM.get(Compat.id(item))));
+        target = null;
+        return Status.RUNNING;
+    }
+
+    /** Walk to loose items nearby (our own mining drops land a few blocks away); returns false when there are none. */
+    private boolean approachDrops() {
+        ItemEntity nearest = null; double best = Double.MAX_VALUE;
+        for (ItemEntity ie : level().getEntitiesOfClass(ItemEntity.class, me.getBoundingBox().inflate(8.0, 4.0, 8.0), e -> e.isAlive())) {
+            double d = me.distanceToSqr(ie);
+            if (d < best) { best = d; nearest = ie; }
+        }
+        if (nearest == null) return false;
+        me.getNavigation().moveTo(nearest.getX(), nearest.getY(), nearest.getZ(), 1.0);
+        return true;
+    }
+
+    private BlockPos wanderTo;
+    private int wanderUntil, wanderCooldown;
+
+    /** Walk somewhere new and keep going until we get there; a destination we can't path to is skipped rather than re-rolled every tick. */
+    private void wander() {
+        if (wanderTo != null) {
+            if (me.blockPosition().distSqr(wanderTo) < 9 || me.tickCount > wanderUntil || me.getNavigation().isDone()) wanderTo = null; else return;
+        }
+        if (me.tickCount < wanderCooldown) return;
+        for (int tries = 0; tries < 6; tries++) {
+            double a = me.getRandom().nextDouble() * Math.PI * 2, r = 12 + me.getRandom().nextInt(14);
+            int x = (int) Math.floor(me.getX() + Math.cos(a) * r), z = (int) Math.floor(me.getZ() + Math.sin(a) * r);
+            BlockPos g = new BlockPos(x, level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+            var path = me.getNavigation().createPath(g, 1);
+            if (path != null && me.getNavigation().moveTo(path, 1.0)) { wanderTo = g; wanderUntil = me.tickCount + 300; return; }
+        }
+        wanderCooldown = me.tickCount + 40; // nowhere reachable right now: stand still instead of turning on the spot
+    }
+
+    private ItemStack equipBestTool(BlockState state) {
+        int best = -1; float bestSpeed = 1f;
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (s.isEmpty()) continue;
+            float sp = s.getDestroySpeed(state);
+            if (sp > bestSpeed) { bestSpeed = sp; best = i; }
+        }
+        ItemStack tool = best >= 0 ? me.inventory.getItem(best) : ItemStack.EMPTY;
+        me.setItemSlot(EquipmentSlot.MAINHAND, tool);
+        return tool;
+    }
+
+    private void cleanEmpty() {
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) if (me.inventory.getItem(i).isEmpty()) me.inventory.setItem(i, ItemStack.EMPTY);
+    }
+
+    private Status huntStep(Source src) {
+        LivingEntity prey = level().getEntitiesOfClass(LivingEntity.class, me.getBoundingBox().inflate(SCAN_RADIUS),
+                e -> e != me && e.isAlive() && CompanionEntity.typeId(e).equals(src.id()) && (me.distanceToSqr(e) < 36 || me.hasLineOfSight(e)))
+                .stream().min(Comparator.comparingDouble(me::distanceToSqr)).orElse(null);
+        if (prey == null) { wander(); return Status.RUNNING; }
+        fight(prey);
+        return Status.RUNNING;
+    }
+
+    private void fight(LivingEntity enemy) {
+        int best = -1; double bestDmg = 0;
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (s.isEmpty()) continue;
+            double dmg = s.getItem() instanceof net.minecraft.world.item.SwordItem ? 8 : s.getItem() instanceof net.minecraft.world.item.AxeItem ? 6 : 0;
+            if (dmg > bestDmg) { bestDmg = dmg; best = i; }
+        }
+        me.setItemSlot(EquipmentSlot.MAINHAND, best >= 0 ? me.inventory.getItem(best) : ItemStack.EMPTY);
+        me.getLookControl().setLookAt(enemy);
+        lastFought = enemy;
+        if (me.distanceToSqr(enemy) > 6.0) { me.getNavigation().moveTo(enemy, 1.2); return; }
+        me.getNavigation().stop();
+        if (attackCooldown == 0) { attackCooldown = 12; me.swing(InteractionHand.MAIN_HAND); me.doHurtTarget(enemy); }
+    }
+
+    // ---- crafting -------------------------------------------------------------------
+
+    @Override
+    public Status craft(Recipe recipe, int runs, RecipeSupport support) {
+        if (stuckAbort()) return Status.FAILED;
+        switch (support.mode()) {
+            case HAND: return handCraft(recipe, runs) ? Status.SUCCESS : Status.FAILED;
+            case STATION: case STATION_TOOL: return stationCraft(recipe, runs, support);
+            default:
+                if (warned.put(support.mode().name(), true) == null) say("I can't use " + support.station() + " yet.");
+                return Status.FAILED;
+        }
+    }
+
+    /** Pick concrete items for each ingredient slot from the inventory, most plentiful alternative first. */
+    private Map<String, Integer> chooseInputs(Recipe r, int runs) {
+        Map<String, Integer> inv = inventory(), use = new HashMap<>();
+        for (Ingredient ing : r.inputs()) {
+            int need = ing.count() * runs;
+            List<String> alts = new ArrayList<>(ing.alternatives());
+            alts.sort(Comparator.comparingInt((String a) -> -inv.getOrDefault(a, 0)));
+            for (String a : alts) {
+                int take = Math.min(need, inv.getOrDefault(a, 0));
+                if (take > 0) { inv.merge(a, -take, Integer::sum); use.merge(a, take, Integer::sum); need -= take; }
+                if (need == 0) break;
+            }
+            if (need > 0) return null;
+        }
+        return use;
+    }
+
+    private boolean handCraft(Recipe r, int runs) {
+        Map<String, Integer> use = chooseInputs(r, runs);
+        if (use == null) return false;
+        for (var e : use.entrySet()) removeItems(e.getKey(), e.getValue());
+        giveItem(r.output(), r.outputCount() * runs);
+        return true;
+    }
+
+    private void removeItems(String id, int n) {
+        for (int i = 0; i < me.inventory.getContainerSize() && n > 0; i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (s.isEmpty() || !idOf(s).equals(id)) continue;
+            int t = Math.min(n, s.getCount());
+            ItemStack remainder = s.getItem().hasCraftingRemainingItem() ? new ItemStack(s.getItem().getCraftingRemainingItem(), t) : ItemStack.EMPTY;
+            s.shrink(t); n -= t;
+            if (!remainder.isEmpty()) me.inventory.addItem(remainder);
+        }
+    }
+
+    private void giveItem(String id, int n) {
+        Item item = BuiltInRegistries.ITEM.get(Compat.id(id));
+        ItemStack stack = new ItemStack(item, n);
+        ItemStack rest = me.inventory.addItem(stack);
+        if (!rest.isEmpty()) me.spawnAtLocation(rest);
+    }
+
+    /** Furnace, blast furnace and smoker: find or place one, load input and fuel, wait, collect. */
+    private Status stationCraft(Recipe r, int runs, RecipeSupport sup) {
+        lastStationTick = me.tickCount;
+        if (station == null) KnowledgeLoader.LOG.debug("craft {} x{} via {} ({})", r.id(), runs, sup.station(), sup.mode());
+        Block stationBlock = BuiltInRegistries.BLOCK.get(Compat.id(sup.station()));
+        if (station == null) {
+            station = findBlock(stationBlock);
+            if (station == null) {
+                if (count(sup.station()) == 0) return Status.FAILED;
+                station = placeStation(stationBlock, sup.station());
+                if (station == null) return Status.FAILED;
+            }
+            stationPhase = 0; stationWait = 0;
+            KnowledgeLoader.LOG.debug("station {} for {} at {}", sup.station(), r.id(), station);
+        }
+        BlockEntity be = level().getBlockEntity(station);
+        if (sup.mode() == RecipeSupport.Mode.STATION_TOOL && !(be instanceof AbstractFurnaceBlockEntity)) return toolStationStep(r, runs, sup);
+        if (!(be instanceof AbstractFurnaceBlockEntity furnace) || r.inputs().size() != 1) {
+            if (warned.put(sup.station(), true) == null) say("I don't know how to operate " + sup.station() + " yet.");
+            releaseStation(); return Status.FAILED;
+        }
+        Vec3 c = Vec3.atCenterOf(station);
+        if (me.getEyePosition().distanceToSqr(c) > REACH_SQ) { me.getNavigation().moveTo(c.x, c.y, c.z, 1.0); return Status.RUNNING; }
+        me.getNavigation().stop();
+        me.getLookControl().setLookAt(c.x, c.y, c.z);
+        if (stationPhase == 0) {
+            Map<String, Integer> use = chooseInputs(r, runs);
+            if (use == null) { releaseStation(); return Status.FAILED; }
+            for (var e : use.entrySet()) {
+                removeItems(e.getKey(), e.getValue());
+                ItemStack cur = furnace.getItem(0);
+                furnace.setItem(0, cur.isEmpty() ? new ItemStack(BuiltInRegistries.ITEM.get(Compat.id(e.getKey())), e.getValue())
+                        : Compat.copyWithCount(cur, cur.getCount() + e.getValue()));
+            }
+            if (!loadFuel(furnace, runs)) { releaseStation(); return Status.FAILED; }
+            stationPhase = 1;
+        }
+        // Keep the fire lit if a long batch outlasts the first load.
+        if (furnace.getItem(1).isEmpty() && !furnace.getItem(0).isEmpty()) loadFuel(furnace, 1);
+        ItemStack out = furnace.getItem(2);
+        if (!out.isEmpty() && idOf(out).equals(r.output())) {
+            int take = out.getCount();
+            furnace.setItem(2, ItemStack.EMPTY);
+            giveItem(r.output(), take);
+            runs -= take;
+        }
+        if (count(r.output()) >= 0 && furnace.getItem(0).isEmpty() && furnace.getItem(2).isEmpty()) { releaseStation(); return Status.SUCCESS; }
+        if (++stationWait > 20 * 15 * Math.max(1, runs) + 400) { releaseStation(); return Status.FAILED; }
+        return Status.RUNNING;
+    }
+
+    /**
+     * Cutting-board style stations: put one input on the block with a right-click, then right-click it with the tool.
+     * Both clicks go through the fake player, so the block's own recipe logic (and durability use) decides the result.
+     */
+    private Status toolStationStep(Recipe r, int runs, RecipeSupport sup) {
+        Vec3 c = Vec3.atCenterOf(station);
+        if (me.getEyePosition().distanceToSqr(c) > REACH_SQ) { me.getNavigation().moveTo(c.x, c.y, c.z, 1.0); return Status.RUNNING; }
+        me.getNavigation().stop();
+        me.getLookControl().setLookAt(c.x, c.y, c.z);
+        int done = stationPhase;
+        if (done >= runs) { releaseStation(); return Status.SUCCESS; }
+        if (stationWait++ > 40 + 40 * runs) { releaseStation(); return Status.FAILED; }
+        ItemStack tool = ItemStack.EMPTY;
+        for (String t : sup.requires()) {
+            for (int i = 0; i < me.inventory.getContainerSize() && tool.isEmpty(); i++) if (idOf(me.inventory.getItem(i)).equals(t)) tool = me.inventory.getItem(i);
+            if (!tool.isEmpty()) break;
+        }
+        Map<String, Integer> use = chooseInputs(r, 1);
+        if (tool.isEmpty() || use == null) { releaseStation(); return Status.FAILED; }
+        int before = count(r.output());
+        ServerPlayer fake = Platform.fakePlayer(level());
+        fake.setPos(me.getX(), me.getY(), me.getZ());
+        var hit = new net.minecraft.world.phys.BlockHitResult(c.add(0, 0.5, 0), net.minecraft.core.Direction.UP, station, false);
+        for (var e : use.entrySet()) {
+            removeItems(e.getKey(), e.getValue());
+            ItemStack in = new ItemStack(BuiltInRegistries.ITEM.get(Compat.id(e.getKey())), e.getValue());
+            fake.setItemInHand(InteractionHand.MAIN_HAND, in);
+            fake.gameMode.useItemOn(fake, level(), in, InteractionHand.MAIN_HAND, hit);
+            if (!fake.getItemInHand(InteractionHand.MAIN_HAND).isEmpty()) giveItem(e.getKey(), fake.getItemInHand(InteractionHand.MAIN_HAND).getCount()); // board refused it
+        }
+        fake.setItemInHand(InteractionHand.MAIN_HAND, tool);
+        me.swing(InteractionHand.MAIN_HAND);
+        fake.gameMode.useItemOn(fake, level(), tool, InteractionHand.MAIN_HAND, hit);
+        fake.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        absorbFresh(new net.minecraft.world.phys.AABB(station).inflate(2.5));
+        if (count(r.output()) > before) stationPhase++; // nothing produced (wrong tool for this recipe): retry until the timeout
+        return Status.RUNNING;
+    }
+
+    private boolean loadFuel(AbstractFurnaceBlockEntity furnace, int runs) {
+        int best = -1; int bestTime = 0;
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (s.isEmpty() || !PrefsStore.PREFS.allowed(idOf(s))) continue;
+            int t = AbstractFurnaceBlockEntity.getFuel().getOrDefault(s.getItem(), 0);
+            if (t > bestTime) { bestTime = t; best = i; }
+        }
+        if (best < 0) return false;
+        ItemStack fuel = me.inventory.getItem(best);
+        int n = Math.min(fuel.getCount(), Math.max(1, (int) Math.ceil(runs * 200.0 / bestTime)));
+        furnace.setItem(1, Compat.copyWithCount(fuel, n));
+        fuel.shrink(n);
+        return true;
+    }
+
+    // ---- unloading ----------------------------------------------------------------
+
+    private BlockPos unloadPos; // chosen container; null = pick the nearest
+
+    void unloadAt(BlockPos p) { unloadPos = p; }
+
+    private static final java.util.List<String> SCAFFOLD_BLOCKS = java.util.List.of("minecraft:cobblestone", "minecraft:cobbled_deepslate", "minecraft:dirt",
+            "minecraft:stone", "minecraft:netherrack", "minecraft:andesite", "minecraft:diorite", "minecraft:granite", "minecraft:tuff", "minecraft:blackstone",
+            "minecraft:oak_planks", "minecraft:spruce_planks", "minecraft:birch_planks", "minecraft:jungle_planks", "minecraft:acacia_planks", "minecraft:dark_oak_planks");
+
+    /** The block it builds with: whichever scaffolding material it carries the most of. */
+    private String scaffoldItem() {
+        Map<String, Integer> inv = inventory();
+        String best = null;
+        for (String id : SCAFFOLD_BLOCKS) if (inv.getOrDefault(id, 0) > (best == null ? 0 : inv.get(best)) && PrefsStore.PREFS.allowed(id)) best = id;
+        return best;
+    }
+
+    private boolean isContainer(BlockPos p) {
+        BlockEntity be = level().getBlockEntity(p);
+        return be instanceof net.minecraft.world.Container && !(be instanceof AbstractFurnaceBlockEntity) && !(be instanceof net.minecraft.world.level.block.entity.HopperBlockEntity)
+                && !(be instanceof net.minecraft.world.level.block.entity.DispenserBlockEntity);
+    }
+
+    private BlockPos nearestContainer() {
+        BlockPos c = me.blockPosition(), best = null; double bd = Double.MAX_VALUE;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = -12; x <= 12; x++) for (int y = -4; y <= 6; y++) for (int z = -12; z <= 12; z++) {
+            m.set(c.getX() + x, c.getY() + y, c.getZ() + z);
+            double d = x * x + y * y + z * z;
+            if (d < bd && isContainer(m)) { bd = d; best = m.immutable(); }
+        }
+        return best;
+    }
+
+    /**
+     * What stays on the worker: tools and armour (anything with durability), plus one stack of its scaffolding block.
+     * Everything else is surplus.
+     */
+    private Map<Integer, Integer> surplus() {
+        String scaffold = scaffoldItem();
+        int keepScaffold = scaffold == null ? 0 : 64;
+        Map<Integer, Integer> out = new LinkedHashMap<>();
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (s.isEmpty() || s.isDamageableItem()) continue;
+            int n = s.getCount();
+            if (idOf(s).equals(scaffold) && keepScaffold > 0) { int k = Math.min(keepScaffold, n); keepScaffold -= k; n -= k; }
+            if (n > 0) out.put(i, n);
+        }
+        return out;
+    }
+
+    @Override
+    public Status unload() {
+        if (stuckAbort()) return Status.FAILED;
+        if (unloadPos == null || !isContainer(unloadPos)) unloadPos = nearestContainer();
+        if (unloadPos == null) return Status.FAILED;
+        Vec3 c = Vec3.atCenterOf(unloadPos);
+        if (me.getEyePosition().distanceToSqr(c) > REACH_SQ) {
+            if (me.getNavigation().isDone()) {
+                Vec3 d = c.subtract(me.position()); double len = d.length();
+                Vec3 t = len > 16.0 ? me.position().add(d.scale(16.0 / len)) : c; // pathfinding gives up far out: go in hops
+                if (!me.getNavigation().moveTo(t.x, t.y, t.z, 1.0)) me.getMoveControl().setWantedPosition(t.x, t.y, t.z, 1.0);
+            }
+            return Status.RUNNING;
+        }
+        me.getNavigation().stop();
+        me.getLookControl().setLookAt(c.x, c.y, c.z);
+        me.swing(InteractionHand.MAIN_HAND);
+        var chest = (net.minecraft.world.Container) level().getBlockEntity(unloadPos);
+        boolean leftovers = false;
+        for (var e : surplus().entrySet()) {
+            ItemStack s = me.inventory.getItem(e.getKey());
+            ItemStack moving = Compat.copyWithCount(s, e.getValue());
+            int want = moving.getCount();
+            ItemStack rest = addToContainer(chest, moving);
+            s.shrink(want - rest.getCount());
+            leftovers |= !rest.isEmpty();
+        }
+        cleanEmpty();
+        unloadPos = null;
+        return leftovers ? Status.FAILED : Status.SUCCESS;
+    }
+
+    private static ItemStack addToContainer(net.minecraft.world.Container c, ItemStack stack) {
+        for (int i = 0; i < c.getContainerSize() && !stack.isEmpty(); i++) {
+            ItemStack in = c.getItem(i);
+            if (!in.isEmpty() && Compat.sameItem(in, stack) && in.getCount() < in.getMaxStackSize()) {
+                int move = Math.min(stack.getCount(), in.getMaxStackSize() - in.getCount());
+                in.grow(move); stack.shrink(move);
+            }
+        }
+        for (int i = 0; i < c.getContainerSize() && !stack.isEmpty(); i++) {
+            if (c.getItem(i).isEmpty()) { c.setItem(i, stack.copy()); stack.setCount(0); }
+        }
+        c.setChanged();
+        return stack;
+    }
+
+    /** Stations we set down ourselves; picked back up when the job ends so a worker leaves nothing behind. */
+    private final Map<BlockPos, String> placedStations = new HashMap<>();
+
+    private int lastStationTick;
+
+    /**
+     * Done with the current station. If we placed it, take it (and anything inside) back: break it with the fake player holding
+     * our best tool, then make sure the item is in the inventory even when the block gives nothing without a pickaxe (furnaces).
+     */
+    private void releaseStation() {
+        String itemId = station == null ? null : placedStations.remove(station);
+        if (itemId != null) {
+            int before = count(itemId);
+            BlockState state = level().getBlockState(station);
+            ServerPlayer fake = Platform.fakePlayer(level());
+            fake.setPos(me.getX(), me.getY(), me.getZ());
+            fake.setItemInHand(InteractionHand.MAIN_HAND, equipBestTool(state));
+            fake.gameMode.destroyBlock(station);
+            fake.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            absorbFresh(new net.minecraft.world.phys.AABB(station).inflate(3.0));
+            if (count(itemId) <= before) giveItem(itemId, 1);
+        }
+        station = null;
+    }
+
+    private BlockPos placeStation(Block block, String itemId) {
+        BlockPos base = me.blockPosition();
+        for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
+            BlockPos p = base.offset(dx, 0, dz);
+            if (dx == 0 && dz == 0) continue;
+            if (level().getBlockState(p).isAir() && level().getBlockState(p.below()).isSolid()) {
+                level().setBlock(p, block.defaultBlockState(), 3);
+                removeItems(itemId, 1);
+                placedStations.put(p, itemId);
+                return p;
+            }
+        }
+        return null;
+    }
+}

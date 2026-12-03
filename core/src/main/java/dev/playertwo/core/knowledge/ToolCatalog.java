@@ -1,0 +1,43 @@
+package dev.playertwo.core.knowledge;
+
+import java.util.*;
+
+/**
+ * Which items satisfy a tool requirement such as {@code pickaxe:stone} (a pickaxe of at least stone tier).
+ * Vanilla tools are built in; the platform registers modded tools it discovers (any pickaxe/axe/... with a tier).
+ */
+public final class ToolCatalog {
+    public static final List<String> TIERS = List.of("wood", "stone", "iron", "diamond", "netherite");
+    private static final List<String> VANILLA_PREFIX = List.of("wooden", "stone", "iron", "diamond", "netherite");
+    private static final List<String> KINDS = List.of("pickaxe", "axe", "shovel", "hoe", "sword");
+
+    /** kind -> tier index -> items */
+    private final Map<String, List<Set<String>>> tools = new HashMap<>();
+
+    public ToolCatalog() {
+        for (String kind : KINDS) {
+            for (int t = 0; t < TIERS.size(); t++) register(kind, t, "minecraft:" + VANILLA_PREFIX.get(t) + "_" + kind);
+        }
+    }
+
+    public void register(String kind, int tier, String item) {
+        var byTier = tools.computeIfAbsent(kind, k -> {
+            List<Set<String>> l = new ArrayList<>();
+            for (int i = 0; i < TIERS.size(); i++) l.add(new LinkedHashSet<>());
+            return l;
+        });
+        byTier.get(Math.max(0, Math.min(tier, TIERS.size() - 1))).add(item);
+    }
+
+    /** Items meeting {@code requirement}, weakest tier first ("any" kind matches nothing: no tool needed). */
+    public List<String> acceptable(String requirement) {
+        String[] p = requirement.split(":");
+        String kind = p[0];
+        int min = p.length > 1 ? Math.max(0, TIERS.indexOf(p[1])) : 0;
+        var byTier = tools.get(kind);
+        if (byTier == null) return List.of();
+        List<String> out = new ArrayList<>();
+        for (int t = min; t < byTier.size(); t++) out.addAll(byTier.get(t));
+        return out;
+    }
+}
