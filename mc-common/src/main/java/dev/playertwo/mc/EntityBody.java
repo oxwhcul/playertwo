@@ -515,6 +515,8 @@ final class EntityBody implements Body {
         BlockPos p = me.blockPosition();
         int surface = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, p.getX(), p.getZ());
         if (p.getY() >= surface - 1) { escaping = false; pillarBase = null; detour = null; return false; }
+        if (detour != null && !level().getBlockState(detour).isAir()) { if (mineCell(detour)) detour = null; return true; } // the roof the pillar is rising into
+        detour = null;
         if (scaffoldItem() != null) { if (climbToward(new BlockPos(p.getX(), surface + 3, p.getZ()))) return true; }
         BlockPos a = p.relative(pdir);
         Dig r = digCells(java.util.List.of(a, a.above(), a.above(2)), a.above());
