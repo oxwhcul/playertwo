@@ -82,6 +82,8 @@ public final class KnowledgeLoader {
                     merged.merge(alts, 1, Integer::sum);
                 }
                 if (!ok) continue;
+                // Anything bigger than the 2x2 inventory grid needs a crafting table, as it does for a player.
+                if (type.equals("minecraft:crafting") && !recipe.canCraftInDimensions(2, 2)) type = "playertwo:crafting_table";
                 var inputs = merged.entrySet().stream().map(e -> new Ingredient(e.getKey(), e.getValue())).toList();
                 KNOWLEDGE.addRecipe(new Recipe(h.id(), type, inputs, id(out), out.getCount()));
             } catch (Exception ex) {

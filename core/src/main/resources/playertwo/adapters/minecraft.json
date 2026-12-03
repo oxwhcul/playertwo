@@ -7,6 +7,11 @@
       "mode": "hand",
       "cost": 1
     },
+    "playertwo:crafting_table": {
+      "mode": "station",
+      "station": "minecraft:crafting_table",
+      "cost": 1
+    },
     "minecraft:smelting": {
       "mode": "station",
       "station": "minecraft:furnace",

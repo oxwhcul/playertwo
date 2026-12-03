@@ -8,7 +8,7 @@ on:
     inputs:
       minutes:
         description: "Minutes the companion works on its own in each live test"
-        default: "10"
+        default: "15"
       release:
         description: "Publish the jars as a pre-release even though this isn't a push to dev"
         type: boolean
@@ -42,7 +42,7 @@ jobs:
       - if: matrix.kind == 'live'
         run: sh ./gradlew --no-daemon --console=plain ${{ matrix.flags }} :core:test :${{ matrix.module }}:build
       - if: matrix.kind == 'live'
-        run: tools/ci/live_test.sh ${{ matrix.module }} ${{ inputs.minutes || '10' }} ${{ matrix.flags }}
+        run: tools/ci/live_test.sh ${{ matrix.module }} ${{ inputs.minutes || '15' }} ${{ matrix.flags }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

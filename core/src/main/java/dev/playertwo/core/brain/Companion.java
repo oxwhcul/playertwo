@@ -21,6 +21,8 @@ public final class Companion {
     private Goal goal = new Goal.Follow();
     private Goal resume = new Goal.Follow(); // what Unload hands back to
     private boolean idleDriven;
+    private boolean quickCraft; // a tool made from what's already held: no waiting for the owner to stand still
+    private int quickTick;
     private Deque<Step> steps = new ArrayDeque<>();
     private boolean planned;
     private int failures;
@@ -43,14 +45,17 @@ public final class Companion {
     private void start(Goal g, boolean idle) {
         if (g instanceof Goal.Unload && !(goal instanceof Goal.Unload)) resume = goal;
         body.debug("goal " + g + (idle ? " (idle chore)" : ""));
-        goal = g; idleDriven = idle; steps = new ArrayDeque<>(); planned = false; failures = 0;
+        goal = g; idleDriven = idle; quickCraft = false; steps = new ArrayDeque<>(); planned = false; failures = 0;
     }
 
     public void tick() {
         // Java 17 target (1.20.1): no pattern-matching switch.
         if (goal instanceof Goal.Follow) {
             body.followOwner(4.0);
-            if (settings.autonomy != Settings.Autonomy.COMMANDED_ONLY && body.ownerIdleTicks() >= IDLE_AFTER_TICKS) pickIdleChore().ifPresent(g -> start(g, true));
+            if (settings.autonomy == Settings.Autonomy.COMMANDED_ONLY) return;
+            Optional<Goal> tool = quickTick++ % 20 == 0 ? freeTool() : Optional.empty();
+            if (tool.isPresent()) { start(tool.get(), true); quickCraft = true; }
+            else if (body.ownerIdleTicks() >= IDLE_AFTER_TICKS) pickIdleChore().ifPresent(g -> start(g, true));
         }
         else if (goal instanceof Goal.Unload) {
             Status st = body.unload();
@@ -65,9 +70,23 @@ public final class Companion {
         }
         else if (goal instanceof Goal.Obtain o) {
             // An idle chore yields as soon as the owner starts moving again.
-            if (idleDriven && body.ownerIdleTicks() < IDLE_AFTER_TICKS / 2) { start(new Goal.Follow(), false); return; }
+            if (idleDriven && !quickCraft && body.ownerIdleTicks() < IDLE_AFTER_TICKS / 2) { start(new Goal.Follow(), false); return; }
             tickObtain(o);
         }
+    }
+
+    /** A wanted tool that can be crafted right now from what's held, without gathering anything. */
+    private Optional<Goal> freeTool() {
+        var inv = body.inventory();
+        if (inv.isEmpty()) return Optional.empty();
+        for (var w : prefs.idleWants) {
+            if (!w.ordered() || w.anyOf().stream().anyMatch(i -> inv.getOrDefault(i, 0) >= w.stock())) continue;
+            String item = w.anyOf().stream().filter(prefs::mayGather).findFirst().orElse(null);
+            if (item == null) continue;
+            Plan p = planner.plan(item, 1, inv, body.nearbyStations());
+            if (p.feasible() && p.steps().stream().allMatch(s -> s instanceof Step.Craft)) return Optional.of(new Goal.Obtain(item, 1));
+        }
+        return Optional.empty();
     }
 
     /** First idle want whose stock isn't met; targets the most-preferred item of the group. */
@@ -78,7 +97,12 @@ public final class Companion {
             for (String item : w.anyOf()) have += inv.getOrDefault(item, 0);
             if (have >= w.stock()) continue;
             var allowed = w.anyOf().stream().filter(prefs::mayGather);
-            String target = (w.ordered() ? allowed.findFirst() : allowed.min(Comparator.comparingInt(prefs::rank))).orElse(null);
+            String target;
+            if (w.byPickaxe()) {
+                boolean pick = inv.entrySet().stream().anyMatch(e -> e.getValue() > 0 && e.getKey().endsWith("_pickaxe"));
+                var list = allowed.toList();
+                target = list.isEmpty() ? null : list.get(pick ? 0 : list.size() - 1);
+            } else target = (w.ordered() ? allowed.findFirst() : allowed.min(Comparator.comparingInt(prefs::rank))).orElse(null);
             if (target == null) continue;
             return Optional.of(new Goal.Obtain(target, inv.getOrDefault(target, 0) + (w.stock() - have)));
         }
@@ -99,7 +123,7 @@ public final class Companion {
     private Goal.Obtain retargetIdle(Goal.Obtain o) {
         var inv = body.inventory();
         for (var w : prefs.idleWants) {
-            if (!w.anyOf().contains(o.item()) || w.ordered()) continue;
+            if (!w.anyOf().contains(o.item()) || w.ordered() || w.byPickaxe()) continue;
             int have = 0;
             for (String item : w.anyOf()) have += inv.getOrDefault(item, 0);
             String best = o.item(); double bestCost = Double.MAX_VALUE;
@@ -123,7 +147,7 @@ public final class Companion {
             finish("Got " + o.count() + " " + o.item() + "."); return;
         }
         if (!planned) {
-            Plan p = planner.plan(o.item(), o.count(), body.inventory());
+            Plan p = planner.plan(o.item(), o.count(), body.inventory(), body.nearbyStations());
             if (!p.feasible()) { finish("I don't know how to get " + o.item() + " here."); return; }
             steps = new ArrayDeque<>(p.steps());
             planned = true;

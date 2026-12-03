@@ -245,8 +245,36 @@ class PlannerTest {
             c.setGoal(new Goal.Follow());
         }
         assertTrue(order.size() >= 7, "order=" + order);
-        assertEquals(List.of("minecraft:oak_log", "minecraft:wooden_pickaxe", "minecraft:wooden_axe", "minecraft:wooden_shovel",
-                "minecraft:stone_pickaxe", "minecraft:stone_axe", "minecraft:stone_shovel"), order.subList(0, 7));
+        assertEquals(List.of("minecraft:wooden_pickaxe", "minecraft:wooden_axe", "minecraft:wooden_shovel",
+                "minecraft:stone_pickaxe", "minecraft:stone_axe", "minecraft:stone_shovel", "minecraft:cobblestone"), order.subList(0, 7));
+    }
+
+    @Test
+    void toolsAreCraftedFromHeldLogsWithoutWaitingAndAStandingTableIsReused() {
+        k.addRecipe(new Recipe("wpick", "playertwo:crafting_table", List.of(Ingredient.of(3, "minecraft:oak_planks"), Ingredient.of(2, "minecraft:stick")), "minecraft:wooden_pickaxe", 1));
+        var planner = new Planner(k, ad);
+        Plan own = planner.plan("minecraft:wooden_pickaxe", 1, Map.of("minecraft:oak_log", 4));
+        assertTrue(own.steps().stream().anyMatch(s -> s instanceof Step.Craft c && c.recipe().id().equals("table")), "no table around: make one");
+        Plan standing = planner.plan("minecraft:wooden_pickaxe", 1, Map.of("minecraft:oak_log", 4), Set.of("minecraft:crafting_table"));
+        assertTrue(standing.steps().stream().noneMatch(s -> s instanceof Step.Craft c && c.recipe().id().equals("table")));
+
+        Map<String, Integer> inv = new HashMap<>(Map.of("minecraft:oak_log", 4));
+        Body body = new Body() {
+            public Map<String, Integer> inventory() { return inv; }
+            public Status gather(String item, int n, Source s) { throw new AssertionError("nothing to gather"); }
+            public Status craft(Recipe r, int runs, dev.playertwo.core.adapter.RecipeSupport s) { return Status.RUNNING; }
+            public Status followOwner(double d) { return Status.RUNNING; }
+            public Status stay() { return Status.RUNNING; }
+            public Status guardOwner() { return Status.RUNNING; }
+            public void say(String m) {}
+        };
+        var prefs = new dev.playertwo.core.plan.Preferences();
+        prefs.idleWants.add(new dev.playertwo.core.plan.Preferences.IdleWant(List.of("minecraft:wooden_pickaxe"), 1, true, false));
+        var c = new Companion(body, planner, prefs);
+        c.tick();
+        assertEquals(new Goal.Obtain("minecraft:wooden_pickaxe", 1), c.goal());
+        c.tick();
+        assertEquals(new Goal.Obtain("minecraft:wooden_pickaxe", 1), c.goal(), "a moving owner doesn't cancel a craft");
     }
 
     @Test

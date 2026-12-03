@@ -14,6 +14,8 @@ public interface Body {
     Map<String, Integer> inventory();
     Status gather(String item, int count, Source source);
     Status craft(Recipe recipe, int runs, RecipeSupport support);
+    /** Station blocks already standing nearby, so there's no need to craft another. */
+    default java.util.Set<String> nearbyStations() { return java.util.Set.of(); }
     Status followOwner(double comfortableDistance);
     Status stay();
     Status guardOwner();

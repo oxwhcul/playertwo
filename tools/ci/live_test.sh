@@ -22,3 +22,8 @@ sh ./gradlew --no-daemon --console=plain $FLAGS ":$MOD:runServer" < "$FIFO" > "$
 echo "exit $?" >> "$LOG"
 grep -E "Player Two @" "$LOG" | tail -1 | tee "$OUT/final-status-$MOD.txt"
 cp "$RUN/logs/playertwo-debug.log" "$OUT/debug-$MOD.log" 2>/dev/null || true
+# The run only passes if the companion got somewhere and didn't spin on a failing step.
+FAILS=$(grep -c 'step FAILED' "$LOG")
+echo "failed steps: $FAILS"
+grep -q 'minecraft:stone_pickaxe=' "$OUT/final-status-$MOD.txt" || { echo "no stone pickaxe at the end"; exit 1; }
+[ "$FAILS" -le 30 ] || { echo "too many failed steps"; exit 1; }

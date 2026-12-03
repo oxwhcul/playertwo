@@ -58,16 +58,31 @@ def iron(ox):
             "companion give minecraft:crafting_table 1"]
     return cmds, (ox + 2, -60, 5), gear, "get 1 iron ingot", lambda y, inv, log: inv.get("minecraft:iron_ingot", 0) >= 1
 
+def tree_bare(ox):
+    cmds, pos, gear, order, passed = tree(ox)
+    return cmds, pos, [], order, passed
+
+def early_tool(ox):
+    return [], (ox + 5, -60, 5), ["companion give minecraft:oak_log 4"], "follow", lambda y, inv, log: inv.get("minecraft:wooden_pickaxe", 0) >= 1
+
+def standing_table(ox):
+    cmds = [f"setblock {ox+8} -60 5 minecraft:crafting_table"]
+    gear = ["companion give minecraft:oak_planks 3", "companion give minecraft:stick 2"]
+    return cmds, (ox + 2, -60, 5), gear, "get 1 wooden pickaxe", lambda y, inv, log: inv.get("minecraft:wooden_pickaxe", 0) >= 1 and not inv.get("minecraft:crafting_table")
+
 def unload(ox):
     cmds = [f"setblock {ox+8} -60 5 minecraft:chest"]
     return cmds, (ox + 1, -60, 5), ["companion give minecraft:cobblestone 100", "companion give minecraft:oak_log 10"], "unload", lambda y, inv, log: "Unloaded." in log
 
-SCENARIOS = [("climb out of a shaft with blocks", 90, lambda ox: shaft(ox, True)),
-             ("dig out of a shaft empty-handed", 150, lambda ox: shaft(ox, False)),
-             ("fell a 7-log tree", 150, tree),
-             ("dig down to 8 cobblestone", 180, stone),
-             ("mine ore and smelt an iron ingot", 240, iron),
-             ("unload into a chest", 90, unload)]
+SCENARIOS = [("craft a pickaxe from starting logs", 90, early_tool),
+             ("use a crafting table already standing", 90, standing_table),
+             ("climb out of a shaft with blocks", 150, lambda ox: shaft(ox, True)),
+             ("dig out of a shaft empty-handed", 240, lambda ox: shaft(ox, False)),
+             ("fell a 7-log tree", 240, tree),
+             ("fell a 7-log tree carrying no blocks", 300, tree_bare),
+             ("dig down to 8 cobblestone", 270, stone),
+             ("mine ore and smelt an iron ingot", 360, iron),
+             ("unload into a chest", 150, unload)]
 
 results = []
 try:

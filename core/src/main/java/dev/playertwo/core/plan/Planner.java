@@ -41,10 +41,14 @@ public final class Planner {
         State copy() { return new State(new HashMap<>(have), new ArrayList<>(steps), new HashSet<>(stations), cost); }
     }
 
-    public Plan plan(String item, int count, Map<String, Integer> inventory) {
+    public Plan plan(String item, int count, Map<String, Integer> inventory) { return plan(item, count, inventory, Set.of()); }
+
+    /** {@code standing}: station blocks already placed in the world, usable without carrying one. */
+    public Plan plan(String item, int count, Map<String, Integer> inventory, Set<String> standing) {
         State s = new State(new HashMap<>(inventory), new ArrayList<>(), new HashSet<>(), 0);
         // Stations the companion already carries count as available.
         for (var e : inventory.entrySet()) if (e.getValue() > 0) s.stations.add(e.getKey());
+        s.stations.addAll(standing);
         State r = obtain(item, count, s, new ArrayDeque<>(), 0);
         if (r == null) return new Plan(List.of(), List.of(item), Double.MAX_VALUE);
         return new Plan(List.copyOf(r.steps), List.of(), r.cost);

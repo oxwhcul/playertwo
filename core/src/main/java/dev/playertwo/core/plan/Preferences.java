@@ -20,11 +20,12 @@ public final class Preferences {
     public final Set<String> preferredRecipes = new LinkedHashSet<>();
     public final Set<String> disabledRecipes = new LinkedHashSet<>();
     public final List<IdleWant> idleWants = new ArrayList<>();
-    public static final int IDLE_WANTS_V = 3;
+    public static final int IDLE_WANTS_V = 4;
 
-    /** Keep at least {@code stock} of any of these items on hand while idle; {@code ordered} means try them in list order, not by preference rank. */
-    public record IdleWant(List<String> anyOf, int stock, boolean ordered) {
-        public IdleWant(List<String> anyOf, int stock) { this(anyOf, stock, false); }
+    /** Keep at least {@code stock} of any of these items on hand while idle; {@code ordered} means try them in list order, not by preference rank;
+     *  {@code byPickaxe} means the first item if a pickaxe is held, otherwise the last (cobblestone, else dirt). */
+    public record IdleWant(List<String> anyOf, int stock, boolean ordered, boolean byPickaxe) {
+        public IdleWant(List<String> anyOf, int stock) { this(anyOf, stock, false, false); }
     }
 
     private static boolean matches(Set<String> set, String id) {
@@ -68,7 +69,8 @@ public final class Preferences {
                 JsonObject w = e.getAsJsonObject();
                 List<String> any = new ArrayList<>();
                 w.getAsJsonArray("any_of").forEach(x -> any.add(x.getAsString()));
-                idleWants.add(new IdleWant(any, w.get("stock").getAsInt(), w.has("ordered") && w.get("ordered").getAsBoolean()));
+                idleWants.add(new IdleWant(any, w.get("stock").getAsInt(), w.has("ordered") && w.get("ordered").getAsBoolean(),
+                        w.has("by_pickaxe") && w.get("by_pickaxe").getAsBoolean()));
             }
         }
     }
@@ -85,7 +87,7 @@ public final class Preferences {
         o.add("preferred", arr(preferred));
         o.add("preferred_recipes", arr(preferredRecipes)); o.add("disabled_recipes", arr(disabledRecipes));
         JsonArray w = new JsonArray();
-        for (IdleWant iw : idleWants) { JsonObject x = new JsonObject(); x.add("any_of", arr(iw.anyOf())); x.addProperty("stock", iw.stock()); if (iw.ordered()) x.addProperty("ordered", true); w.add(x); }
+        for (IdleWant iw : idleWants) { JsonObject x = new JsonObject(); x.add("any_of", arr(iw.anyOf())); x.addProperty("stock", iw.stock()); if (iw.ordered()) x.addProperty("ordered", true); if (iw.byPickaxe()) x.addProperty("by_pickaxe", true); w.add(x); }
         o.add("idle_wants", w); o.addProperty("idle_wants_v", IDLE_WANTS_V);
         return new GsonBuilder().setPrettyPrinting().create().toJson(o);
     }

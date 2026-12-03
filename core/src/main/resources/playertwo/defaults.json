@@ -32,19 +32,6 @@
   "idle_wants": [
     {
       "any_of": [
-        "minecraft:oak_log",
-        "minecraft:spruce_log",
-        "minecraft:birch_log",
-        "minecraft:jungle_log",
-        "minecraft:acacia_log",
-        "minecraft:dark_oak_log",
-        "minecraft:mangrove_log",
-        "minecraft:cherry_log"
-      ],
-      "stock": 8
-    },
-    {
-      "any_of": [
         "minecraft:wooden_pickaxe",
         "minecraft:stone_pickaxe",
         "minecraft:iron_pickaxe",
@@ -108,6 +95,15 @@
     },
     {
       "any_of": [
+        "minecraft:cobblestone",
+        "minecraft:cobbled_deepslate",
+        "minecraft:dirt"
+      ],
+      "stock": 64,
+      "by_pickaxe": true
+    },
+    {
+      "any_of": [
         "minecraft:oak_log",
         "minecraft:spruce_log",
         "minecraft:birch_log",
@@ -129,5 +125,5 @@
       "ordered": true
     }
   ],
-  "idle_wants_v": 3
+  "idle_wants_v": 4
 }
