@@ -122,6 +122,7 @@ final class EntityBody implements Body {
         dbg("STUCK level " + stuckLevel + ": " + debugSnapshot());
         me.getNavigation().stop();
         giveUp(); wanderTo = null; pillarBase = null;
+        if (stuckLevel >= 2 && below(3) && !escaping) { escaping = true; dbg("stuck below ground: heading up"); }
         if (stuckLevel >= 2) pendingAbort = true; // second strike: let the brain re-plan (it reports "stuck" after three)
         else if (me.onGround()) me.getJumpControl().jump();
     }
@@ -253,6 +254,7 @@ final class EntityBody implements Body {
     @Override
     public Status gather(String item, int count, Source source) {
         if (stuckAbort()) return Status.FAILED;
+        if (escaping && ascend()) { markWork(); return Status.RUNNING; }
         String key = item + "|" + count + "|" + source.id();
         if (!key.equals(jobKey)) { jobKey = key; jobBaseline = count(item); jobTicks = 0; jobTotalTicks = 0; target = null; mining = 0; surveyed.clear(); surveyPicks.clear(); }
         if (count(item) - jobBaseline >= count) { endJob(); return Status.SUCCESS; }
@@ -283,6 +285,7 @@ final class EntityBody implements Body {
             bestDist = Double.MAX_VALUE; noProgress = 0;
             if (target == null) {
                 if (prospect(block, src.id())) return Status.RUNNING; // nothing in sight: dig where it's found, the way a player would
+                if (block.defaultBlockState().is(BlockTags.LOGS) && below(2) && !escaping) { dbg("underground and nothing here to gather: heading up"); escaping = true; return Status.RUNNING; }
                 dbg("no reachable " + src.id() + " in sight; wandering"); wander(block.defaultBlockState().is(BlockTags.LOGS)); return Status.RUNNING;
             }
             dbg("target " + src.id() + " at " + target.toShortString());
@@ -495,6 +498,27 @@ final class EntityBody implements Body {
             prospectBlocked++;
             if (spine) pdir = pdir.getClockWise(); else prospectK = len; // a branch just ends; the spine turns
         }
+        return true;
+    }
+
+    // ---- getting back out: a shaft or tunnel we dug is a dead end for the pathfinder ---------------
+
+    private boolean escaping;
+
+    /** At least this many blocks below the ground surface at our own column (an open shaft counts: the pathfinder can't climb out of it). */
+    private boolean below(int depth) {
+        return me.getBlockY() <= level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, me.getBlockX(), me.getBlockZ()) - depth;
+    }
+
+    /** Head for the open sky the way a player would: pillar up on blocks if we have any, otherwise dig a staircase up. True while still below ground. */
+    private boolean ascend() {
+        BlockPos p = me.blockPosition();
+        int surface = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, p.getX(), p.getZ());
+        if (p.getY() >= surface - 1) { escaping = false; pillarBase = null; detour = null; return false; }
+        if (scaffoldItem() != null) { if (climbToward(new BlockPos(p.getX(), surface + 3, p.getZ()))) return true; }
+        BlockPos a = p.relative(pdir);
+        Dig r = digCells(java.util.List.of(a, a.above(), a.above(2)), a.above());
+        if (r == Dig.BLOCKED) pdir = pdir.getClockWise();
         return true;
     }
 
