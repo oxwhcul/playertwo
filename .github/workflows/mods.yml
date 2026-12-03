@@ -1,8 +1,8 @@
 name: mods
-# Compatibility discovery against real third-party mods. Separate from `ci` so it never holds back a release.
+# Compatibility discovery against real third-party mods. Diagnostics only: it never holds back a release.
 on:
   push:
-    branches: [dev]
+    branches: [main, dev, "feat/**", "fix/**", "ci/**", "perf/**", "chore/**"]
     paths: ["tools/ci/mods_test.sh", ".github/workflows/mods.yml", "core/src/main/resources/playertwo/adapters/**"]
   workflow_dispatch:
 permissions:
