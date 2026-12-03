@@ -294,6 +294,10 @@ final class EntityBody implements Body {
         Vec3 center = Vec3.atCenterOf(work);
         me.getLookControl().setLookAt(center.x, center.y, center.z);
         double dist = me.getEyePosition().distanceToSqr(center);
+        // Out of arm's reach overhead (top of a trunk): pillar up. A path to it "succeeds" by stopping underneath, so don't wait for it to fail.
+        // A jump already under way is finished first, or the block would never be placed.
+        boolean overhead = dist > REACH_SQ && center.y - me.getEyeY() > 2.8 && Math.hypot(center.x - me.getX(), center.z - me.getZ()) <= 4.0;
+        if (!escaping && detour == null && (overhead || pillarBase != null) && climbToward(work)) { noProgress = 0; return Status.RUNNING; }
         if (dist > REACH_SQ) {
             // Give up on blocks we can't get closer to (walled off, across water...) for a while.
             if (dist < bestDist - 0.25) { bestDist = dist; noProgress = 0; } else if (++noProgress > 60) { giveUp(); return Status.RUNNING; }
