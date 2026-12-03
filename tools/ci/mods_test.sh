@@ -1,0 +1,38 @@
+#!/bin/bash
+# Boot a Fabric dev server with third-party mods (test only, never shipped) and record which recipe types lack an adapter.
+# usage: mods_test.sh <mc-version> <modrinth-slug>...   Results land in ci-out/.
+set -eu
+MC=$1; shift
+MOD=fabric-$MC
+OUT=$PWD/ci-out; mkdir -p "$OUT"
+JARS=$(mktemp -d); RUN=$PWD/$MOD/run; mkdir -p "$RUN"
+IDS=$(python3 -I tools/dev/resolve_mods.py "$MC" "$@")
+echo "mods: $IDS"
+# Loom doesn't unpack the libraries a runtime-only mod nests, so extract them (recursively) as loose jars.
+python3 -I - "$JARS" "$IDS" <<'PY'
+import io, json, os, sys, urllib.request, zipfile
+out, ids = sys.argv[1], sys.argv[2]
+def get(u): return urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'dev-test-resolver'})).read()
+def nested(data):
+    z = zipfile.ZipFile(io.BytesIO(data))
+    for n in z.namelist():
+        if n.startswith('META-INF/jars/') and n.endswith('.jar'):
+            inner = z.read(n); name = os.path.basename(n)
+            if not name.startswith('fabric-'):  # Fabric API modules already come with the build
+                open(os.path.join(out, name), 'wb').write(inner)
+            nested(inner)
+for item in ids.split(','):
+    v = json.loads(get('https://api.modrinth.com/v2/version/' + item.split(':')[1]))
+    f = next((f for f in v['files'] if f['primary']), v['files'][0])
+    nested(get(f['url']))
+print(len(os.listdir(out)), 'nested libraries')
+PY
+echo "eula=true" > "$RUN/eula.txt"
+printf 'level-type=minecraft\\:flat\nonline-mode=false\n' > "$RUN/server.properties"
+LOG=$OUT/mods-$MC.log; FIFO=$(mktemp -u); mkfifo "$FIFO"
+( until grep -q 'Done (' "$LOG" 2>/dev/null; do sleep 2; done; echo "companion debug"; sleep 5; echo stop ) > "$FIFO" &
+FEEDER=$!
+timeout 1500 sh ./gradlew --no-daemon --console=plain "-PtestMods-$MC=$IDS" "-PtestModJars-$MC=$JARS" ":$MOD:runServer" < "$FIFO" > "$LOG" 2>&1 || true
+kill $FEEDER 2>/dev/null || true
+grep -E 'Companion knowledge|No adapter for|unsupported recipe types' "$LOG" | sed 's/^.*\]: //' | tee "$OUT/recipe-types-$MC.txt"
+[ -s "$OUT/recipe-types-$MC.txt" ] || { tail -60 "$LOG"; exit 1; }

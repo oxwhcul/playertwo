@@ -36,7 +36,9 @@ public final class KnowledgeLoader {
 
     private KnowledgeLoader() {}
 
-    static void clear() { KNOWLEDGE.clear(); SEEN_TYPES.clear(); ITEM_IDS.clear(); }
+    static void clear() { KNOWLEDGE.clear(); SEEN_TYPES.clear(); ITEM_IDS.clear(); EXAMPLES.clear(); }
+
+    private static final Map<String, String> EXAMPLES = new HashMap<>();
 
     static void reload(MinecraftServer server) {
         clear();
@@ -49,6 +51,7 @@ public final class KnowledgeLoader {
         registerTools();
         registerPriors();
         Set<String> uncovered = ADAPTERS.uncovered(SEEN_TYPES);
+        for (String type : uncovered) LOG.info("No adapter for {}: {}", type, EXAMPLES.get(type)); // what an adapter pack would need to cover
         LOG.info("Companion knowledge: {} recipes, {} adapter packs {}, {} recipe types without an adapter",
                 KNOWLEDGE.recipeCount(), ADAPTERS.mods().size(), ADAPTERS.mods(), uncovered.size());
     }
@@ -68,10 +71,12 @@ public final class KnowledgeLoader {
         for (RecipeEntry h : Compat.recipes(server)) {
             try {
                 var recipe = h.recipe();
-                ItemStack out = Compat.result(recipe, server);
-                if (out.isEmpty()) continue;
                 String type = BuiltInRegistries.RECIPE_TYPE.getKey(recipe.getType()).toString();
                 SEEN_TYPES.add(type);
+                EXAMPLES.computeIfAbsent(type, t -> h.id() + " [" + recipe.getClass().getSimpleName() + ", " + recipe.getIngredients().size() + " ingredient slots, result "
+                        + id(Compat.result(recipe, server)) + "]");
+                ItemStack out = Compat.result(recipe, server);
+                if (out.isEmpty()) continue;
                 // Identical slots collapse into one counted ingredient (a shaped recipe lists each cell).
                 Map<List<String>, Integer> merged = new LinkedHashMap<>();
                 boolean ok = true;
@@ -83,9 +88,9 @@ public final class KnowledgeLoader {
                 }
                 if (!ok) continue;
                 // Anything bigger than the 2x2 inventory grid needs a crafting table, as it does for a player.
-                if (type.equals("minecraft:crafting") && !recipe.canCraftInDimensions(2, 2)) type = "playertwo:crafting_table";
+                String route = type.equals("minecraft:crafting") && !recipe.canCraftInDimensions(2, 2) ? "playertwo:crafting_table" : type;
                 var inputs = merged.entrySet().stream().map(e -> new Ingredient(e.getKey(), e.getValue())).toList();
-                KNOWLEDGE.addRecipe(new Recipe(h.id(), type, inputs, id(out), out.getCount()));
+                KNOWLEDGE.addRecipe(new Recipe(h.id(), route, inputs, id(out), out.getCount()));
             } catch (Exception ex) {
                 LOG.debug("Skipped recipe {}: {}", h.id(), ex.toString());
             }
