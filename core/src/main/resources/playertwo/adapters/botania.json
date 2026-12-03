@@ -14,11 +14,6 @@
         "minecraft:wheat_seeds"
       ]
     },
-    "botania:runic_altar": {
-      "mode": "drop",
-      "station": "botania:runic_altar",
-      "cost": 6
-    },
     "botania:terra_plate": {
       "mode": "drop",
       "station": "botania:terra_plate",
