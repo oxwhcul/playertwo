@@ -1,0 +1,99 @@
+{
+  "mod": "techreborn",
+  "recipe_types": {
+    "techreborn:grinder": {
+      "mode": "machine",
+      "station": "techreborn:grinder",
+      "cost": 5
+    },
+    "techreborn:compressor": {
+      "mode": "machine",
+      "station": "techreborn:compressor",
+      "cost": 5
+    },
+    "techreborn:extractor": {
+      "mode": "machine",
+      "station": "techreborn:extractor",
+      "cost": 5
+    },
+    "techreborn:assembling_machine": {
+      "mode": "machine",
+      "station": "techreborn:assembly_machine",
+      "cost": 5
+    },
+    "techreborn:blast_furnace": {
+      "mode": "machine",
+      "station": "techreborn:industrial_blast_furnace",
+      "cost": 5
+    },
+    "techreborn:centrifuge": {
+      "mode": "machine",
+      "station": "techreborn:industrial_centrifuge",
+      "cost": 5
+    },
+    "techreborn:chemical_reactor": {
+      "mode": "machine",
+      "station": "techreborn:chemical_reactor",
+      "cost": 5
+    },
+    "techreborn:distillation_tower": {
+      "mode": "machine",
+      "station": "techreborn:distillation_tower",
+      "cost": 5
+    },
+    "techreborn:implosion_compressor": {
+      "mode": "machine",
+      "station": "techreborn:implosion_compressor",
+      "cost": 5
+    },
+    "techreborn:industrial_electrolyzer": {
+      "mode": "machine",
+      "station": "techreborn:industrial_electrolyzer",
+      "cost": 5
+    },
+    "techreborn:industrial_grinder": {
+      "mode": "machine",
+      "station": "techreborn:industrial_grinder",
+      "cost": 5
+    },
+    "techreborn:industrial_sawmill": {
+      "mode": "machine",
+      "station": "techreborn:industrial_sawmill",
+      "cost": 5
+    },
+    "techreborn:rolling_machine": {
+      "mode": "machine",
+      "station": "techreborn:rolling_machine",
+      "cost": 5
+    },
+    "techreborn:solid_canning_machine": {
+      "mode": "machine",
+      "station": "techreborn:solid_canning_machine",
+      "cost": 5
+    },
+    "techreborn:vacuum_freezer": {
+      "mode": "machine",
+      "station": "techreborn:vacuum_freezer",
+      "cost": 5
+    },
+    "techreborn:wire_mill": {
+      "mode": "machine",
+      "station": "techreborn:wire_mill",
+      "cost": 5
+    },
+    "techreborn:fusion_reactor": {
+      "mode": "machine",
+      "station": "techreborn:fusion_control_computer",
+      "cost": 5
+    },
+    "techreborn:alloy_smelter": {
+      "mode": "station",
+      "station": "techreborn:iron_alloy_furnace",
+      "cost": 4,
+      "fuel": [
+        "minecraft:coal",
+        "minecraft:charcoal"
+      ]
+    }
+  }
+}

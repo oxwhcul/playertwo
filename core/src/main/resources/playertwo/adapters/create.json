@@ -1,0 +1,47 @@
+{
+  "mod": "create",
+  "recipe_types": {
+    "create:milling": {
+      "mode": "machine",
+      "station": "create:millstone",
+      "cost": 5
+    },
+    "create:pressing": {
+      "mode": "machine",
+      "station": "create:depot",
+      "cost": 5
+    },
+    "create:cutting": {
+      "mode": "machine",
+      "station": "create:mechanical_saw",
+      "cost": 5
+    },
+    "create:mixing": {
+      "mode": "machine",
+      "station": "create:basin",
+      "cost": 5
+    },
+    "create:compacting": {
+      "mode": "machine",
+      "station": "create:basin",
+      "cost": 5
+    },
+    "create:crushing": {
+      "mode": "drop",
+      "station": "create:crushing_wheel",
+      "cost": 6
+    },
+    "create:item_application": {
+      "mode": "apply",
+      "cost": 2
+    },
+    "create:sandpaper_polishing": {
+      "mode": "polish",
+      "cost": 2,
+      "requires": [
+        "create:sand_paper",
+        "create:red_sand_paper"
+      ]
+    }
+  }
+}

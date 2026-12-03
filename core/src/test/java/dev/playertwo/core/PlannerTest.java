@@ -80,6 +80,17 @@ class PlannerTest {
     }
 
     @Test
+    void poweredMachinesAreUsedWhereTheyStandNeverBuilt() throws IOException {
+        try (var r = new InputStreamReader(getClass().getResourceAsStream("/playertwo/adapters/create.json"))) { ad.load(r); }
+        k.addRecipe(new Recipe("mill", "create:milling", List.of(Ingredient.of(1, "minecraft:oak_log")), "create:flour", 1));
+        k.addRecipe(new Recipe("stone", "minecraft:crafting", List.of(Ingredient.of(1, "minecraft:cobblestone")), "create:millstone", 1));
+        var planner = new Planner(k, ad);
+        assertFalse(planner.plan("create:flour", 1, Map.of()).feasible());
+        assertFalse(planner.plan("create:flour", 1, Map.of("create:millstone", 1)).feasible(), "carrying one doesn't power it");
+        assertTrue(planner.plan("create:flour", 1, Map.of(), Set.of("create:millstone")).feasible());
+    }
+
+    @Test
     void tagAlternativesPickWhatWeCanGet() {
         k.addRecipe(new Recipe("chest", "minecraft:crafting",
                 List.of(Ingredient.of(8, "minecraft:birch_planks", "minecraft:oak_planks")), "minecraft:chest", 1));

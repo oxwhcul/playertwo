@@ -14,7 +14,7 @@ lines = []
 proc = subprocess.Popen(["sh", "./gradlew", "--no-daemon", "--console=plain", *FLAGS, f":{MOD}:runServer"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
 def pump():
-    with open(OUT / f"scenarios-{MOD}.log", "w") as f:
+    with open(OUT / f"scenarios-{MOD}{os.environ.get('SCENARIO_SET', '')}.log", "w") as f:
         for line in proc.stdout:
             lines.append(line); f.write(line); f.flush()
 threading.Thread(target=pump, daemon=True).start()
@@ -100,6 +100,24 @@ SCENARIOS = [("craft a pickaxe from starting logs", 90, early_tool),
              ("dig 64 dirt", 300, dirt_stack),
              ("flatten an area to a marked block", 300, flatten)]
 
+# Third-party mods (see mods_test.sh): one end-to-end check per way of working a recipe. Creative power sources stand in for a player's setup.
+def make(blocks, gear, want):
+    def build(ox):
+        cmds = [f"setblock {ox+5} {y} 5 {b}" for y, b in blocks]
+        return cmds, (ox + 2, -60, 5), [f"companion give {g}" for g in gear], f"get 1 {want}", lambda y, inv, log: inv.get(want, 0) >= 1
+    return build
+
+MOD_SCENARIOS = {
+    "create": [("mill wheat in a driven millstone", 120, make([(-60, "create:creative_motor[facing=up]"), (-59, "create:millstone")], ["minecraft:wheat 4"], "create:wheat_flour")),
+               ("polish rose quartz with sandpaper", 90, make([], ["create:sand_paper 1", "create:rose_quartz 1"], "create:polished_rose_quartz")),
+               ("apply andesite alloy to a stripped log", 90, make([], ["minecraft:stripped_oak_log 1", "create:andesite_alloy 1"], "create:andesite_casing"))],
+    "botania": [("infuse iron in a filled mana pool", 120, make([(-60, "botania:mana_pool{mana:500000}")], ["minecraft:iron_ingot 1"], "botania:manasteel_ingot"))],
+    "techreborn": [("alloy bronze in an iron alloy furnace", 180, make([(-60, "techreborn:iron_alloy_furnace")], ["minecraft:copper_ingot 3", "techreborn:tin_ingot 1", "minecraft:coal 4"], "techreborn:bronze_ingot")),
+                   ("compress iron in a powered compressor", 180, make([(-60, "techreborn:compressor"), (-59, "techreborn:creative_solar_panel")], ["minecraft:iron_ingot 1"], "techreborn:iron_plate"))],
+}
+SUFFIX = os.environ.get("SCENARIO_SET", "")
+if SUFFIX: SCENARIOS = MOD_SCENARIOS[SUFFIX]
+
 results = []
 try:
     if not wait_for(r"Done \(", 1500): sys.exit("server never started")
@@ -127,7 +145,7 @@ finally:
     table = [f"### {MOD}", "", "| scenario | result | seconds | limit | end state |", "|---|---|---|---|---|"]
     table += [f"| {n} | {'pass' if ok else 'FAIL'} | {s} | {l} | {'' if ok else st} |" for n, ok, s, l, st in results]
     text = "\n".join(table) + "\n"
-    (OUT / f"scenarios-{MOD}.md").write_text(text)
+    (OUT / f"scenarios-{MOD}{SUFFIX}.md").write_text(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"): open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text)
     print(text)
 sys.exit(0 if len(results) == len(SCENARIOS) and all(r[1] for r in results) else 1)

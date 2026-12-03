@@ -21,6 +21,7 @@ public final class AdapterRegistry {
     private final Map<String, Integer> oreLevels = new HashMap<>();
     private final Set<String> naturalBlocks = new HashSet<>();
     private final Set<String> loadedMods = new TreeSet<>();
+    private final Map<String, List<String>> extraInputs = new HashMap<>();
     private final List<dev.playertwo.core.knowledge.Source> extraSourceList = new ArrayList<>();
     private final List<String> extraSourceItems = new ArrayList<>();
 
@@ -37,6 +38,7 @@ public final class AdapterRegistry {
                 if (t.has("fuel")) t.getAsJsonArray("fuel").forEach(f -> fuel.add(f.getAsString()));
                 List<String> requires = new ArrayList<>();
                 if (t.has("requires")) t.getAsJsonArray("requires").forEach(f -> requires.add(f.getAsString()));
+                if (t.has("extra")) { List<String> x = new ArrayList<>(); t.getAsJsonArray("extra").forEach(f -> x.add(f.getAsString())); extraInputs.put(e.getKey(), x); }
                 types.put(e.getKey(), new RecipeSupport(mode, station, cost, List.copyOf(fuel), List.copyOf(requires)));
             }
         }
@@ -56,6 +58,22 @@ public final class AdapterRegistry {
         if (o.has("tool_hints")) {
             for (var e : o.getAsJsonObject("tool_hints").entrySet()) toolHints.put(e.getKey(), e.getValue().getAsString());
         }
+    }
+
+    /** Inputs the process needs that the game's recipe object doesn't list (the seed dropped into an apothecary). */
+    public List<String> extraInputs(String recipeType) { return extraInputs.getOrDefault(recipeType, List.of()); }
+
+    /** Every station block any adapter names. */
+    public Set<String> stations() {
+        Set<String> out = new TreeSet<>();
+        for (RecipeSupport s : types.values()) if (s.station() != null) out.add(s.station());
+        return out;
+    }
+
+    public Set<String> standingStations() {
+        Set<String> out = new HashSet<>();
+        for (RecipeSupport s : types.values()) if (s.standingOnly()) out.add(s.station());
+        return out;
     }
 
     /** Unknown recipe types are unsupported rather than guessed at. */

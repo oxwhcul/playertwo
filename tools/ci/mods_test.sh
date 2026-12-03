@@ -34,5 +34,9 @@ LOG=$OUT/mods-$MC.log; FIFO=$(mktemp -u); mkfifo "$FIFO"
 FEEDER=$!
 timeout 1500 sh ./gradlew --no-daemon --console=plain "-PtestMods-$MC=$IDS" "-PtestModJars-$MC=$JARS" ":$MOD:runServer" < "$FIFO" > "$LOG" 2>&1 || true
 kill $FEEDER 2>/dev/null || true
-grep -E 'Companion knowledge|No adapter for|unsupported recipe types' "$LOG" | sed 's/^.*\]: //' | tee "$OUT/recipe-types-$MC.txt"
+grep -E 'Companion knowledge|No adapter for|Adapter station missing|unsupported recipe types' "$LOG" | sed 's/^.*\]: //' | tee "$OUT/recipe-types-$MC.txt"
 [ -s "$OUT/recipe-types-$MC.txt" ] || { tail -60 "$LOG"; exit 1; }
+
+# End-to-end: does the companion actually get the item out of the mod's station?
+case $1 in create-fabric) SET=create;; *) SET=$1;; esac
+SCENARIO_SET=$SET timeout 1500 python3 tools/ci/scenarios.py "$MOD" "-PtestMods-$MC=$IDS" "-PtestModJars-$MC=$JARS"

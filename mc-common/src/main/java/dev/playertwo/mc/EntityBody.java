@@ -1149,7 +1149,10 @@ final class EntityBody implements Body {
         if (stuckAbort()) return Status.FAILED;
         switch (support.mode()) {
             case HAND: return handCraft(recipe, runs) ? Status.SUCCESS : Status.FAILED;
-            case STATION: case STATION_TOOL: return stationCraft(recipe, runs, support);
+            case STATION: case STATION_TOOL: case MACHINE: return stationCraft(recipe, runs, support);
+            case DROP: return dropCraft(recipe, runs, support);
+            case APPLY: return applyCraft(recipe, runs);
+            case POLISH: return polishCraft(recipe, runs, support);
             default:
                 if (warned.put(support.mode().name(), true) == null) say("I can't use " + support.station() + " yet.");
                 return Status.FAILED;
@@ -1212,7 +1215,7 @@ final class EntityBody implements Body {
                 station = placeStation(stationBlock, sup.station());
                 if (station == null) return makeRoom() ? Status.RUNNING : Status.FAILED;
             }
-            stationPhase = 0; stationWait = 0;
+            stationPhase = 0; stationWait = 0; produced = 0;
             KnowledgeLoader.LOG.debug("station {} for {} at {}", sup.station(), r.id(), station);
         }
         if (stationBlock == net.minecraft.world.level.block.Blocks.CRAFTING_TABLE) {
@@ -1225,10 +1228,7 @@ final class EntityBody implements Body {
         }
         BlockEntity be = level().getBlockEntity(station);
         if (sup.mode() == RecipeSupport.Mode.STATION_TOOL && !(be instanceof AbstractFurnaceBlockEntity)) return toolStationStep(r, runs, sup);
-        if (!(be instanceof AbstractFurnaceBlockEntity furnace) || r.inputs().size() != 1) {
-            if (warned.put(sup.station(), true) == null) say("I don't know how to operate " + sup.station() + " yet.");
-            releaseStation(); return Status.FAILED;
-        }
+        if (!(be instanceof AbstractFurnaceBlockEntity furnace) || r.inputs().size() != 1) return machineStep(r, runs, sup);
         Vec3 c = Vec3.atCenterOf(station);
         if (me.getEyePosition().distanceToSqr(c) > REACH_SQ) { me.getNavigation().moveTo(c.x, c.y, c.z, 1.0); return Status.RUNNING; }
         me.getNavigation().stop();
@@ -1257,6 +1257,145 @@ final class EntityBody implements Body {
         if (count(r.output()) >= 0 && furnace.getItem(0).isEmpty() && furnace.getItem(2).isEmpty()) { releaseStation(); return Status.SUCCESS; }
         if (++stationWait > 20 * 15 * Math.max(1, runs) + 400) { releaseStation(); return Status.FAILED; }
         return Status.RUNNING;
+    }
+
+    private int produced;
+
+    private boolean walkTo(BlockPos p) {
+        Vec3 c = Vec3.atCenterOf(p);
+        me.getLookControl().setLookAt(c.x, c.y, c.z);
+        if (me.getEyePosition().distanceToSqr(c) <= REACH_SQ) { me.getNavigation().stop(); return true; }
+        if (me.getNavigation().isDone()) me.getNavigation().moveTo(c.x, c.y, c.z, 1.0);
+        return false;
+    }
+
+    private Item itemOf(String id) { return BuiltInRegistries.ITEM.get(Compat.id(id)); }
+
+    /** Any station with item storage, vanilla or modded: put the inputs (and fuel) in, wait, take the result out. */
+    private Status machineStep(Recipe r, int runs, RecipeSupport sup) {
+        if (!walkTo(station)) return Status.RUNNING;
+        if (stationPhase == 0) {
+            Map<String, Integer> use = chooseInputs(r, runs);
+            if (use == null) { releaseStation(); return Status.FAILED; }
+            for (var e : use.entrySet()) {
+                int in = Platform.insert(level(), station, new ItemStack(itemOf(e.getKey()), e.getValue()));
+                if (in > 0) removeItems(e.getKey(), in);
+                if (in < e.getValue()) { dbg(sup.station() + " took only " + in + " of " + e.getValue() + " " + e.getKey()); releaseStation(); return Status.FAILED; }
+            }
+            for (String fuel : sup.fuel()) {
+                int n = Math.min(count(fuel), (int) Math.ceil(runs / 8.0));
+                if (n <= 0) continue;
+                removeItems(fuel, Platform.insert(level(), station, new ItemStack(itemOf(fuel), n)));
+                break;
+            }
+            stationPhase = 1;
+        }
+        int want = r.outputCount() * runs - produced;
+        ItemStack out = Platform.extract(level(), station, itemOf(r.output()), want);
+        if (!out.isEmpty()) { produced += out.getCount(); giveItem(r.output(), out.getCount()); stationWait = 0; }
+        if (produced >= r.outputCount() * runs) { releaseStation(); return Status.SUCCESS; }
+        if (++stationWait > 20 * 60) { dbg(sup.station() + " produced nothing for a minute: is it powered?"); releaseStation(); return Status.FAILED; }
+        return Status.RUNNING;
+    }
+
+    private final List<ItemEntity> thrown = new ArrayList<>();
+    private final Deque<String> toThrow = new ArrayDeque<>();
+    private String dropKey;
+    private int dropWait;
+
+    /** Throw the inputs onto the station one at a time, then wait for the result to appear. */
+    private Status dropCraft(Recipe r, int runs, RecipeSupport sup) {
+        Block block = BuiltInRegistries.BLOCK.get(Compat.id(sup.station()));
+        BlockPos at = findBlock(block);
+        if (at == null) return Status.FAILED;
+        if (!walkTo(at)) return Status.RUNNING;
+        String key = r.id() + "|" + at.toShortString();
+        if (!key.equals(dropKey)) {
+            Map<String, Integer> use = chooseInputs(r, 1);
+            if (use == null) return Status.FAILED;
+            dropKey = key; dropWait = 0; produced = 0; thrown.clear(); toThrow.clear();
+            // the adapter's extra inputs (listed last) must land last
+            for (var in : r.inputs()) for (String a : in.alternatives()) if (use.getOrDefault(a, 0) > 0) { for (int i = 0; i < in.count(); i++) toThrow.add(a); break; }
+        }
+        if (!toThrow.isEmpty()) {
+            if (me.tickCount % 10 != 0) return Status.RUNNING;
+            String id = toThrow.poll();
+            if (count(id) == 0) { dropKey = null; return Status.FAILED; }
+            removeItems(id, 1);
+            ItemEntity ie = new ItemEntity(level(), at.getX() + 0.5, at.getY() + 1.1, at.getZ() + 0.5, new ItemStack(itemOf(id)), 0, 0, 0);
+            ie.setPickUpDelay(32000); // ours must not pick them straight back up
+            level().addFreshEntity(ie);
+            thrown.add(ie);
+            me.swing(InteractionHand.MAIN_HAND);
+            return Status.RUNNING;
+        }
+        var box = new net.minecraft.world.phys.AABB(at).inflate(3.0);
+        for (ItemEntity ie : level().getEntitiesOfClass(ItemEntity.class, box, e -> e.isAlive() && e.getItem().is(itemOf(r.output())) && !thrown.contains(e))) {
+            produced += ie.getItem().getCount();
+            giveItem(r.output(), ie.getItem().getCount());
+            ie.discard();
+        }
+        if (produced >= r.outputCount()) {
+            dropKey = null;
+            return count(r.output()) >= r.outputCount() * runs ? Status.SUCCESS : Status.RUNNING; // next run
+        }
+        if (++dropWait > 20 * 60) {
+            thrown.forEach(e -> { if (e.isAlive()) e.setPickUpDelay(0); });
+            dropKey = null;
+            return Status.FAILED;
+        }
+        return Status.RUNNING;
+    }
+
+    /** Set the base block down, right-click it with the other input, pick the result back up. */
+    private Status applyCraft(Recipe r, int runs) {
+        if (r.inputs().size() != 2) return Status.FAILED;
+        Map<String, Integer> use = chooseInputs(r, 1);
+        if (use == null) return Status.FAILED;
+        String base = null, applied = null;
+        for (String a : r.inputs().get(0).alternatives()) if (use.containsKey(a)) base = a;
+        for (String a : r.inputs().get(1).alternatives()) if (use.containsKey(a)) applied = a;
+        if (base == null || applied == null || !(itemOf(base) instanceof net.minecraft.world.item.BlockItem bi)) return Status.FAILED;
+        BlockPos at = placeStation(bi.getBlock(), base);
+        if (at == null) return makeRoom() ? Status.RUNNING : Status.FAILED;
+        ServerPlayer fake = Platform.fakePlayer(level());
+        fake.setPos(me.getX(), me.getY(), me.getZ());
+        ItemStack hand = new ItemStack(itemOf(applied));
+        fake.setItemInHand(InteractionHand.MAIN_HAND, hand);
+        fake.gameMode.useItemOn(fake, level(), hand, InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(Vec3.atCenterOf(at).add(0, 0.5, 0), net.minecraft.core.Direction.UP, at, false));
+        me.swing(InteractionHand.MAIN_HAND);
+        boolean worked = BuiltInRegistries.BLOCK.getKey(level().getBlockState(at).getBlock()).toString().equals(r.output());
+        if (worked) { removeItems(applied, 1); placedStations.remove(at); level().destroyBlock(at, false); giveItem(r.output(), 1); }
+        else { placedStations.remove(at); level().destroyBlock(at, false); giveItem(base, 1); }
+        fake.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        if (!worked) return Status.FAILED;
+        return count(r.output()) >= r.outputCount() * runs ? Status.SUCCESS : Status.RUNNING;
+    }
+
+    /** Sandpaper: the tool in one hand, the thing to polish in the other, held until done. */
+    private Status polishCraft(Recipe r, int runs, RecipeSupport sup) {
+        Map<String, Integer> use = chooseInputs(r, 1);
+        String tool = sup.requires().stream().filter(t -> count(t) > 0).findFirst().orElse(null);
+        if (use == null || tool == null) return Status.FAILED;
+        String input = use.keySet().iterator().next();
+        ServerPlayer fake = Platform.fakePlayer(level());
+        fake.setPos(me.getX(), me.getY(), me.getZ());
+        fake.getInventory().clearContent();
+        ItemStack paper = new ItemStack(itemOf(tool));
+        fake.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(itemOf(input)));
+        fake.setItemInHand(InteractionHand.MAIN_HAND, paper);
+        paper.use(level(), fake, InteractionHand.MAIN_HAND);
+        ItemStack held = fake.getItemInHand(InteractionHand.MAIN_HAND);
+        held.finishUsingItem(level(), fake);
+        me.swing(InteractionHand.MAIN_HAND);
+        int made = 0;
+        for (int i = 0; i < fake.getInventory().getContainerSize(); i++) if (idOf(fake.getInventory().getItem(i)).equals(r.output())) made += fake.getInventory().getItem(i).getCount();
+        fake.getInventory().clearContent();
+        if (made == 0) return Status.FAILED;
+        removeItems(input, 1);
+        giveItem(r.output(), made);
+        return count(r.output()) >= r.outputCount() * runs ? Status.SUCCESS : Status.RUNNING;
     }
 
     /**
@@ -1457,9 +1596,17 @@ final class EntityBody implements Body {
     public Set<String> nearbyStations() {
         if (me.tickCount < nearbyUntil) return nearby;
         nearbyUntil = me.tickCount + 100;
+        // one pass over the surroundings for every station any adapter knows about
+        Map<Block, String> stations = new HashMap<>();
+        stations.put(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE, "minecraft:crafting_table");
+        for (String id : KnowledgeLoader.ADAPTERS.stations()) if (BuiltInRegistries.BLOCK.containsKey(Compat.id(id))) stations.put(BuiltInRegistries.BLOCK.get(Compat.id(id)), id);
         Set<String> found = new HashSet<>();
-        if (findBlock(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE) != null) found.add("minecraft:crafting_table");
-        if (findBlock(net.minecraft.world.level.block.Blocks.FURNACE) != null) found.add("minecraft:furnace");
+        BlockPos c = me.blockPosition();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = -SCAN_RADIUS; x <= SCAN_RADIUS; x++) for (int y = -SCAN_RADIUS / 2; y <= SCAN_RADIUS / 2; y++) for (int z = -SCAN_RADIUS; z <= SCAN_RADIUS; z++) {
+            String id = stations.get(level().getBlockState(m.set(c.getX() + x, c.getY() + y, c.getZ() + z)).getBlock());
+            if (id != null && !found.contains(id) && visible(m)) found.add(id);
+        }
         return nearby = found;
     }
 

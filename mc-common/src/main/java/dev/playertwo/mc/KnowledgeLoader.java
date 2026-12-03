@@ -51,6 +51,10 @@ public final class KnowledgeLoader {
         registerTools();
         registerPriors();
         Set<String> uncovered = ADAPTERS.uncovered(SEEN_TYPES);
+        for (String type : SEEN_TYPES) {
+            var sup = ADAPTERS.supportFor(type);
+            if (sup.station() != null && !BuiltInRegistries.BLOCK.containsKey(Compat.id(sup.station()))) LOG.warn("Adapter station missing: {} for {}", sup.station(), type);
+        }
         for (String type : uncovered) LOG.info("No adapter for {}: {}", type, EXAMPLES.get(type)); // what an adapter pack would need to cover
         LOG.info("Companion knowledge: {} recipes, {} adapter packs {}, {} recipe types without an adapter",
                 KNOWLEDGE.recipeCount(), ADAPTERS.mods().size(), ADAPTERS.mods(), uncovered.size());
@@ -89,12 +93,43 @@ public final class KnowledgeLoader {
                 if (!ok) continue;
                 // Anything bigger than the 2x2 inventory grid needs a crafting table, as it does for a player.
                 String route = type.equals("minecraft:crafting") && !recipe.canCraftInDimensions(2, 2) ? "playertwo:crafting_table" : type;
-                var inputs = merged.entrySet().stream().map(e -> new Ingredient(e.getKey(), e.getValue())).toList();
+                List<Ingredient> inputs = new ArrayList<>(merged.entrySet().stream().map(e -> new Ingredient(e.getKey(), e.getValue())).toList());
+                if (!type.startsWith("minecraft:") && ADAPTERS.supportFor(type).supported() && !applyRecipeFile(server, h.id(), inputs)) continue;
+                for (String extra : ADAPTERS.extraInputs(type)) inputs.add(new Ingredient(List.of(extra), 1));
                 KNOWLEDGE.addRecipe(new Recipe(h.id(), route, inputs, id(out), out.getCount()));
             } catch (Exception ex) {
                 LOG.debug("Skipped recipe {}: {}", h.id(), ex.toString());
             }
         }
+    }
+
+    /**
+     * Mod recipe objects rarely expose stack sizes or fluids through the vanilla interface, but their data files say.
+     * Takes counts from the file; false if the recipe needs a fluid, which the companion can't handle. No file: leave as is.
+     */
+    private static boolean applyRecipeFile(MinecraftServer server, String recipeId, List<Ingredient> inputs) {
+        int colon = recipeId.indexOf(':');
+        String ns = recipeId.substring(0, colon), path = recipeId.substring(colon + 1);
+        var file = server.getResourceManager().getResource(Compat.id(ns, "recipes/" + path + ".json"))
+                .or(() -> server.getResourceManager().getResource(Compat.id(ns, "recipe/" + path + ".json")));
+        if (file.isEmpty()) return true;
+        try (Reader r = file.get().openAsReader()) {
+            var json = com.google.gson.JsonParser.parseReader(r).getAsJsonObject();
+            if (!json.has("ingredients") || !json.get("ingredients").isJsonArray()) return true;
+            var list = json.getAsJsonArray("ingredients");
+            for (int i = 0; i < list.size(); i++) {
+                if (!list.get(i).isJsonObject()) continue;
+                var o = list.get(i).getAsJsonObject();
+                if (o.has("fluid") || o.has("fluidTag") || o.has("type") && o.get("type").getAsString().contains("fluid")) return false;
+                int n = o.has("count") ? o.get("count").getAsInt() : 1;
+                if (n <= 1) continue;
+                int slot = -1;
+                if (o.has("item")) for (int s = 0; s < inputs.size(); s++) if (inputs.get(s).alternatives().contains(o.get("item").getAsString())) slot = s;
+                if (slot < 0 && inputs.size() == list.size()) slot = i;
+                if (slot >= 0) inputs.set(slot, new Ingredient(inputs.get(slot).alternatives(), n));
+            }
+        } catch (Exception e) { LOG.debug("Unreadable recipe file for {}: {}", recipeId, e.toString()); }
+        return true;
     }
 
     private static final int SAMPLES = 48;

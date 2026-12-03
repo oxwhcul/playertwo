@@ -1,0 +1,33 @@
+{
+  "mod": "botania",
+  "recipe_types": {
+    "botania:mana_infusion": {
+      "mode": "drop",
+      "station": "botania:mana_pool",
+      "cost": 6
+    },
+    "botania:petal_apothecary": {
+      "mode": "drop",
+      "station": "botania:apothecary_default",
+      "cost": 6,
+      "extra": [
+        "minecraft:wheat_seeds"
+      ]
+    },
+    "botania:runic_altar": {
+      "mode": "drop",
+      "station": "botania:runic_altar",
+      "cost": 6
+    },
+    "botania:terra_plate": {
+      "mode": "drop",
+      "station": "botania:terra_plate",
+      "cost": 6
+    },
+    "botania:elven_trade": {
+      "mode": "drop",
+      "station": "botania:alfheim_portal",
+      "cost": 6
+    }
+  }
+}

@@ -45,9 +45,10 @@ public final class Planner {
 
     /** {@code standing}: station blocks already placed in the world, usable without carrying one. */
     public Plan plan(String item, int count, Map<String, Integer> inventory, Set<String> standing) {
+        Set<String> standingStations = adapters.standingStations();
         State s = new State(new HashMap<>(inventory), new ArrayList<>(), new HashSet<>(), 0);
         // Stations the companion already carries count as available.
-        for (var e : inventory.entrySet()) if (e.getValue() > 0) s.stations.add(e.getKey());
+        for (var e : inventory.entrySet()) if (e.getValue() > 0 && !standingStations.contains(e.getKey())) s.stations.add(e.getKey());
         s.stations.addAll(standing);
         State r = obtain(item, count, s, new ArrayDeque<>(), 0);
         if (r == null) return new Plan(List.of(), List.of(item), Double.MAX_VALUE);
@@ -92,6 +93,7 @@ public final class Planner {
             State s = in.copy();
             int runs = (int) Math.ceil(need / (double) r.outputCount());
             if (sup.station() != null && !s.stations.contains(sup.station())) {
+                if (sup.standingOnly()) continue; // an unpowered machine we put down ourselves would do nothing
                 s = obtain(sup.station(), 1, s, stack, depth + 1);
                 if (s == null) continue;
                 s.stations.add(sup.station());
