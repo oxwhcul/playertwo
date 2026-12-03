@@ -20,7 +20,7 @@ public final class Preferences {
     public final Set<String> preferredRecipes = new LinkedHashSet<>();
     public final Set<String> disabledRecipes = new LinkedHashSet<>();
     public final List<IdleWant> idleWants = new ArrayList<>();
-    public static final int IDLE_WANTS_V = 2;
+    public static final int IDLE_WANTS_V = 3;
 
     /** Keep at least {@code stock} of any of these items on hand while idle; {@code ordered} means try them in list order, not by preference rank. */
     public record IdleWant(List<String> anyOf, int stock, boolean ordered) {

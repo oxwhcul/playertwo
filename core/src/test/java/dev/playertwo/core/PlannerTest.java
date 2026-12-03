@@ -278,6 +278,32 @@ class PlannerTest {
     }
 
     @Test
+    void unloadHandsBackToWhatWasHappeningBefore() {
+        List<String> said = new ArrayList<>();
+        Status[] result = {Status.RUNNING};
+        Body body = new Body() {
+            public Map<String, Integer> inventory() { return Map.of(); }
+            public Status gather(String item, int n, Source s) { return Status.RUNNING; }
+            public Status craft(Recipe r, int runs, dev.playertwo.core.adapter.RecipeSupport s) { return Status.RUNNING; }
+            public Status followOwner(double d) { return Status.RUNNING; }
+            public Status stay() { return Status.RUNNING; }
+            public Status guardOwner() { return Status.RUNNING; }
+            public Status unload() { return result[0]; }
+            public void say(String m) { said.add(m); }
+        };
+        var c = new Companion(body, new Planner(k, ad));
+        c.setGoal(new Goal.Guard());
+        c.setGoal(new Goal.Unload());
+        c.tick();
+        assertTrue(c.goal() instanceof Goal.Unload);
+        result[0] = Status.SUCCESS; c.tick();
+        assertTrue(c.goal() instanceof Goal.Guard);
+        c.setGoal(new Goal.Unload()); result[0] = Status.FAILED; c.tick();
+        assertTrue(c.goal() instanceof Goal.Guard);
+        assertEquals(2, said.size());
+    }
+
+    @Test
     void preferenceRankingMatchesWholeTokens() {
         var prefs = new dev.playertwo.core.plan.Preferences();
         prefs.preferred.addAll(List.of("oak", "dark_oak"));

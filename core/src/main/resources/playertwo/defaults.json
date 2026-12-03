@@ -118,7 +118,16 @@
         "minecraft:cherry_log"
       ],
       "stock": 32
+    },
+    {
+      "any_of": [
+        "minecraft:iron_pickaxe",
+        "minecraft:diamond_pickaxe",
+        "minecraft:netherite_pickaxe"
+      ],
+      "stock": 1,
+      "ordered": true
     }
   ],
-  "idle_wants_v": 2
+  "idle_wants_v": 3
 }

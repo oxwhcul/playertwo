@@ -52,6 +52,12 @@ def stone(ox):
     cmds = [f"fill {ox} -60 0 {ox+12} -55 12 minecraft:stone", f"fill {ox} -54 0 {ox+12} -53 12 minecraft:dirt"]
     return cmds, (ox + 6, -52, 6), ["companion give minecraft:wooden_pickaxe 1"], "get 8 cobblestone", lambda y, inv, log: inv.get("minecraft:cobblestone", 0) >= 8
 
+def iron(ox):
+    cmds = [f"fill {ox+7} -60 4 {ox+7} -59 6 minecraft:iron_ore"]
+    gear = ["companion give minecraft:stone_pickaxe 1", "companion give minecraft:cobblestone 8", "companion give minecraft:coal 2",
+            "companion give minecraft:crafting_table 1"]
+    return cmds, (ox + 2, -60, 5), gear, "get 1 iron ingot", lambda y, inv, log: inv.get("minecraft:iron_ingot", 0) >= 1
+
 def unload(ox):
     cmds = [f"setblock {ox+8} -60 5 minecraft:chest"]
     return cmds, (ox + 1, -60, 5), ["companion give minecraft:cobblestone 100", "companion give minecraft:oak_log 10"], "unload", lambda y, inv, log: "Unloaded." in log
@@ -60,6 +66,7 @@ SCENARIOS = [("climb out of a shaft with blocks", 90, lambda ox: shaft(ox, True)
              ("dig out of a shaft empty-handed", 150, lambda ox: shaft(ox, False)),
              ("fell a 7-log tree", 150, tree),
              ("dig down to 8 cobblestone", 180, stone),
+             ("mine ore and smelt an iron ingot", 240, iron),
              ("unload into a chest", 90, unload)]
 
 results = []
