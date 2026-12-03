@@ -1,0 +1,24 @@
+#!/bin/bash
+# Headless server scenario: a fresh world, one companion, no owner, nothing to do but its idle chores.
+# usage: live_test.sh <gradle-module> [minutes] [gradle flags...]   Logs land in ci-out/.
+set -u
+MOD=$1; MIN=${2:-12}; shift 2 2>/dev/null; FLAGS="$*"
+OUT=$PWD/ci-out; mkdir -p "$OUT"
+RUN=$PWD/$MOD/run; mkdir -p "$RUN"; rm -rf "$RUN/world"
+echo "eula=true" > "$RUN/eula.txt"
+printf 'level-seed=777\nlevel-type=minecraft\\:normal\nonline-mode=false\nspawn-protection=0\ndifficulty=normal\n' > "$RUN/server.properties"
+LOG=$OUT/server-$MOD.log; FIFO=$(mktemp -u); mkfifo "$FIFO"
+(
+  until grep -q 'Done (' "$LOG" 2>/dev/null; do sleep 2; done
+  send() { echo "$1"; sleep "${2:-3}"; }
+  send "forceload add -112 -112 112 112" 40
+  send "companion debug on" 1
+  send "companion spawn" 1
+  for _ in $(seq 1 $((MIN * 2))); do send "companion status" 30; done
+  send "companion debug trace" 3
+  echo stop
+) > "$FIFO" &
+sh ./gradlew --no-daemon --console=plain $FLAGS ":$MOD:runServer" < "$FIFO" > "$LOG" 2>&1
+echo "exit $?" >> "$LOG"
+grep -E "Player Two @" "$LOG" | tail -1 | tee "$OUT/final-status-$MOD.txt"
+cp "$RUN/logs/playertwo-debug.log" "$OUT/debug-$MOD.log" 2>/dev/null || true

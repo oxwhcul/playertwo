@@ -1,14 +1,124 @@
 {
-  "blacklist": ["minecraft:iron_golem", "minecraft:snow_golem", "minecraft:villager", "minecraft:wandering_trader",
-                "minecraft:warden", "minecraft:elder_guardian", "minecraft:allay", "minecraft:trader_llama"],
+  "blacklist": [
+    "minecraft:iron_golem",
+    "minecraft:snow_golem",
+    "minecraft:villager",
+    "minecraft:wandering_trader",
+    "minecraft:warden",
+    "minecraft:elder_guardian",
+    "minecraft:allay",
+    "minecraft:trader_llama"
+  ],
   "whitelist": [],
-  "preferred": ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry",
-                "cobblestone", "cobbled_deepslate", "stone", "andesite", "diorite", "granite", "blackstone"],
+  "preferred": [
+    "oak",
+    "spruce",
+    "birch",
+    "jungle",
+    "acacia",
+    "dark_oak",
+    "mangrove",
+    "cherry",
+    "cobblestone",
+    "cobbled_deepslate",
+    "stone",
+    "andesite",
+    "diorite",
+    "granite",
+    "blackstone"
+  ],
   "preferred_recipes": [],
   "disabled_recipes": [],
   "idle_wants": [
-    { "any_of": ["minecraft:oak_log", "minecraft:spruce_log", "minecraft:birch_log", "minecraft:jungle_log",
-                 "minecraft:acacia_log", "minecraft:dark_oak_log", "minecraft:mangrove_log", "minecraft:cherry_log"],
-      "stock": 32 }
-  ]
+    {
+      "any_of": [
+        "minecraft:oak_log",
+        "minecraft:spruce_log",
+        "minecraft:birch_log",
+        "minecraft:jungle_log",
+        "minecraft:acacia_log",
+        "minecraft:dark_oak_log",
+        "minecraft:mangrove_log",
+        "minecraft:cherry_log"
+      ],
+      "stock": 8
+    },
+    {
+      "any_of": [
+        "minecraft:wooden_pickaxe",
+        "minecraft:stone_pickaxe",
+        "minecraft:iron_pickaxe",
+        "minecraft:diamond_pickaxe",
+        "minecraft:netherite_pickaxe"
+      ],
+      "stock": 1,
+      "ordered": true
+    },
+    {
+      "any_of": [
+        "minecraft:wooden_axe",
+        "minecraft:stone_axe",
+        "minecraft:iron_axe",
+        "minecraft:diamond_axe",
+        "minecraft:netherite_axe"
+      ],
+      "stock": 1,
+      "ordered": true
+    },
+    {
+      "any_of": [
+        "minecraft:wooden_shovel",
+        "minecraft:stone_shovel",
+        "minecraft:iron_shovel",
+        "minecraft:diamond_shovel",
+        "minecraft:netherite_shovel"
+      ],
+      "stock": 1,
+      "ordered": true
+    },
+    {
+      "any_of": [
+        "minecraft:stone_pickaxe",
+        "minecraft:iron_pickaxe",
+        "minecraft:diamond_pickaxe",
+        "minecraft:netherite_pickaxe"
+      ],
+      "stock": 1,
+      "ordered": true
+    },
+    {
+      "any_of": [
+        "minecraft:stone_axe",
+        "minecraft:iron_axe",
+        "minecraft:diamond_axe",
+        "minecraft:netherite_axe"
+      ],
+      "stock": 1,
+      "ordered": true
+    },
+    {
+      "any_of": [
+        "minecraft:stone_shovel",
+        "minecraft:iron_shovel",
+        "minecraft:diamond_shovel",
+        "minecraft:netherite_shovel"
+      ],
+      "stock": 1,
+      "ordered": true
+    },
+    {
+      "any_of": [
+        "minecraft:oak_log",
+        "minecraft:spruce_log",
+        "minecraft:birch_log",
+        "minecraft:jungle_log",
+        "minecraft:acacia_log",
+        "minecraft:dark_oak_log",
+        "minecraft:mangrove_log",
+        "minecraft:cherry_log"
+      ],
+      "stock": 32
+    }
+  ],
+  "idle_wants_v": 2
 }

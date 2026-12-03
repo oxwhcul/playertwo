@@ -195,7 +195,8 @@ public final class KnowledgeLoader {
         for (Block b : BuiltInRegistries.BLOCK) {
             BlockState s = b.defaultBlockState();
             String id = BuiltInRegistries.BLOCK.getKey(b).toString();
-            if (s.is(BlockTags.LOGS) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.DIRT) || s.is(BlockTags.SAND)) SEEN.prior(id, 1.0);
+            if (s.is(BlockTags.LOGS)) SEEN.prior(id, 1.3); // species vary by biome: favour the kind in view
+            else if (s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.DIRT) || s.is(BlockTags.SAND)) SEEN.prior(id, 1.0);
             else if (s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)) SEEN.prior(id, 1.5);
         }
     }

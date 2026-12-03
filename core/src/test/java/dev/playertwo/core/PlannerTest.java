@@ -221,6 +221,63 @@ class PlannerTest {
     }
 
     @Test
+    void defaultIdleWantsFollowAPlayersProgression() throws Exception {
+        var prefs = new dev.playertwo.core.plan.Preferences();
+        try (var r = new java.io.InputStreamReader(getClass().getResourceAsStream("/playertwo/defaults.json"))) { prefs.load(r); }
+        Map<String, Integer> inv = new HashMap<>();
+        List<String> order = new ArrayList<>();
+        Body body = new Body() {
+            public Map<String, Integer> inventory() { return inv; }
+            public Status gather(String item, int n, Source s) { return Status.SUCCESS; }
+            public Status craft(Recipe r, int runs, dev.playertwo.core.adapter.RecipeSupport s) { return Status.SUCCESS; }
+            public Status followOwner(double d) { return Status.RUNNING; }
+            public Status stay() { return Status.RUNNING; }
+            public Status guardOwner() { return Status.RUNNING; }
+            public int ownerIdleTicks() { return 100000; }
+            public void say(String m) {}
+        };
+        var c = new Companion(body, new Planner(k, ad, prefs, new ToolCatalog(), Availability.NONE), prefs);
+        for (int i = 0; i < 12; i++) {
+            c.tick();
+            if (!(c.goal() instanceof Goal.Obtain o)) break;
+            order.add(o.item());
+            inv.merge(o.item(), o.count(), Integer::sum);
+            c.setGoal(new Goal.Follow());
+        }
+        assertTrue(order.size() >= 7, "order=" + order);
+        assertEquals(List.of("minecraft:oak_log", "minecraft:wooden_pickaxe", "minecraft:wooden_axe", "minecraft:wooden_shovel",
+                "minecraft:stone_pickaxe", "minecraft:stone_axe", "minecraft:stone_shovel"), order.subList(0, 7));
+    }
+
+    @Test
+    void idleLogChoreFollowsTheTreesInView() {
+        k.addSource("minecraft:birch_log", new Source(Source.Kind.BLOCK, "minecraft:birch_log", 1, 1));
+        var seen = new SeenIndex();
+        seen.prior("minecraft:oak_log", 1.3); seen.prior("minecraft:birch_log", 1.3);
+        seen.replace(Map.of("minecraft:birch_log", 12));
+        Map<String, Integer> inv = new HashMap<>();
+        Body body = new Body() {
+            public Map<String, Integer> inventory() { return inv; }
+            public Status gather(String item, int n, Source s) { return Status.RUNNING; }
+            public Status craft(Recipe r, int runs, dev.playertwo.core.adapter.RecipeSupport s) { return Status.SUCCESS; }
+            public Status followOwner(double d) { return Status.RUNNING; }
+            public Status stay() { return Status.RUNNING; }
+            public Status guardOwner() { return Status.RUNNING; }
+            public int ownerIdleTicks() { return 100000; }
+            public void say(String m) {}
+        };
+        var prefs = new dev.playertwo.core.plan.Preferences();
+        prefs.preferred.add("oak");
+        prefs.idleWants.add(new dev.playertwo.core.plan.Preferences.IdleWant(List.of("minecraft:oak_log", "minecraft:birch_log"), 8));
+        var c = new Companion(body, new Planner(k, ad, prefs, new ToolCatalog(), seen), prefs);
+        c.tick(); c.tick();
+        assertEquals("minecraft:birch_log", ((Goal.Obtain) c.goal()).item());
+        seen.replace(Map.of("minecraft:oak_log", 12));
+        for (int i = 0; i < 101; i++) c.tick();
+        assertEquals("minecraft:oak_log", ((Goal.Obtain) c.goal()).item());
+    }
+
+    @Test
     void preferenceRankingMatchesWholeTokens() {
         var prefs = new dev.playertwo.core.plan.Preferences();
         prefs.preferred.addAll(List.of("oak", "dark_oak"));

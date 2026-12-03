@@ -34,7 +34,11 @@ import net.minecraft.world.phys.Vec3;
 final class EntityBody implements Body {
     private static final double REACH_SQ = 3.6 * 3.6;
     private static final int SCAN_RADIUS = 20;
+    /** A gather step may go this long without any sign of progress (movement, loot, digging) before the brain re-plans... */
     private static final int GIVE_UP_TICKS = 20 * 45;
+    /** ...and never this long overall, however busy it looks: a staircase down plus a branch is slow, an endless loop isn't allowed. */
+    private static final int HARD_CAP_TICKS = 20 * 600;
+    private int jobTotalTicks;
 
     private final CompanionEntity me;
     private int idleTicks, lastOwnerMove;
@@ -109,7 +113,8 @@ final class EntityBody implements Body {
         boolean moved = wdAnchor == null || me.blockPosition().distSqr(wdAnchor) > 4;
         boolean gained = inv != wdInv, dug = mining != wdMining && mining > 0;
         if (moved) { wdAnchor = me.blockPosition(); }
-        if (moved || gained || dug || station != null) { wdProgressTick = t; }
+        if (moved || gained || dug || station != null) wdProgressTick = t;
+        if (gained || dug) jobTicks = 0; // real work buys more time; walking around looking doesn't, so the brain re-plans for what's actually here
         if (gained) stuckLevel = 0;
         wdInv = inv; wdMining = mining;
         if (t - wdProgressTick < STUCK_TICKS) return;
@@ -249,9 +254,9 @@ final class EntityBody implements Body {
     public Status gather(String item, int count, Source source) {
         if (stuckAbort()) return Status.FAILED;
         String key = item + "|" + count + "|" + source.id();
-        if (!key.equals(jobKey)) { jobKey = key; jobBaseline = count(item); jobTicks = 0; target = null; mining = 0; }
+        if (!key.equals(jobKey)) { jobKey = key; jobBaseline = count(item); jobTicks = 0; jobTotalTicks = 0; target = null; mining = 0; surveyed.clear(); surveyPicks.clear(); }
         if (count(item) - jobBaseline >= count) { endJob(); return Status.SUCCESS; }
-        if (++jobTicks > GIVE_UP_TICKS) { endJob(); return Status.FAILED; }
+        if (++jobTicks > GIVE_UP_TICKS || ++jobTotalTicks > HARD_CAP_TICKS) { endJob(); return Status.FAILED; }
         switch (source.kind()) {
             case BLOCK: return mineStep(source);
             case MOB: return huntStep(source);
@@ -278,7 +283,7 @@ final class EntityBody implements Body {
             bestDist = Double.MAX_VALUE; noProgress = 0;
             if (target == null) {
                 if (prospect(block, src.id())) return Status.RUNNING; // nothing in sight: dig where it's found, the way a player would
-                dbg("no reachable " + src.id() + " in sight; wandering"); wander(); return Status.RUNNING;
+                dbg("no reachable " + src.id() + " in sight; wandering"); wander(block.defaultBlockState().is(BlockTags.LOGS)); return Status.RUNNING;
             }
             dbg("target " + src.id() + " at " + target.toShortString());
         }
@@ -388,7 +393,8 @@ final class EntityBody implements Body {
         if (!prospecting(blockId)) {
             if (!blockId.equals(prospectId) || me.tickCount - lastProspectTick >= 400) {
                 int surface = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, me.getBlockX(), me.getBlockZ());
-                prospectY = lvl.isPresent() ? lvl.getAsInt() : surface - 7;
+                // Ground is where we stand: the heightmap would count a tree trunk beside us as surface and put the branch level in the open air.
+                prospectY = lvl.isPresent() ? lvl.getAsInt() : Math.min(surface, me.getBlockY() + 1) - 7;
                 prospectY = Math.max(prospectY, level().getMinBuildHeight() + 2);
                 prospectCyc = 0; prospectK = 0; prospectAdvances = 0; prospectBlocked = 0; prospectCursor = null;
                 dbg("prospecting " + blockId + ": branch level y=" + prospectY + " from y=" + me.getBlockY());
@@ -599,10 +605,12 @@ final class EntityBody implements Body {
         BlockPos c = me.blockPosition(), best = null;
         double bestD = Double.MAX_VALUE;
         boolean logs = block.defaultBlockState().is(BlockTags.LOGS);
+        boolean wet = !block.defaultBlockState().getFluidState().isEmpty();
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
         for (int x = -SCAN_RADIUS; x <= SCAN_RADIUS; x++) for (int y = -SCAN_RADIUS / 2; y <= SCAN_RADIUS / 2; y++) for (int z = -SCAN_RADIUS; z <= SCAN_RADIUS; z++) {
             m.set(c.getX() + x, c.getY() + y, c.getZ() + z);
             if (!level().getBlockState(m).is(block) || skipUntil.containsKey(m)) continue;
+            if (!wet && !logs && unsafe(m)) continue; // under or beside water/lava: a player digs somewhere drier
             // Prefer low blocks (trunk bases) and nearby ones.
             double d = x * x + z * z + y * y + Math.max(0, y) * 4.0;
             if (lastLog != null && logs && m.distSqr(lastLog) < 49) d *= 0.05; // finish the tree we're in before starting another
@@ -721,11 +729,59 @@ final class EntityBody implements Body {
     private int wanderUntil, wanderCooldown;
 
     /** Walk somewhere new and keep going until we get there; a destination we can't path to is skipped rather than re-rolled every tick. */
-    private void wander() {
+    private void wander() { wander(false); }
+
+    /** Chunk cells (packed) already searched for trees on this job, and how many times each has been headed for. */
+    private final Set<Long> surveyed = new HashSet<>();
+    private final Map<Long, Integer> surveyPicks = new HashMap<>();
+
+    /**
+     * Where a player would head for wood: the horizon. Tree canopy is visible from far away, so sample the topmost block of
+     * columns across the already-loaded chunks (never loading or generating any) and walk toward the leafiest cell not yet visited.
+     * About 700 height lookups, and only when picking a new destination.
+     */
+    private BlockPos forestHeading() {
+        final int radius = 96, step = 6;
+        BlockPos me0 = me.blockPosition();
+        Map<Long, int[]> cells = new HashMap<>(); // cell -> {tree columns, sum x, sum z}
+        for (int dx = -radius; dx <= radius; dx += step) for (int dz = -radius; dz <= radius; dz += step) {
+            int x = me0.getX() + dx, z = me0.getZ() + dz;
+            if (!level().hasChunk(x >> 4, z >> 4)) continue;
+            int y = level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, x, z) - 1;
+            BlockState top = level().getBlockState(new BlockPos(x, y, z));
+            if (!top.is(BlockTags.LEAVES) && !top.is(BlockTags.LOGS)) continue;
+            long key = net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4);
+            int[] c = cells.computeIfAbsent(key, k -> new int[3]);
+            c[0]++; c[1] += x; c[2] += z;
+        }
+        long bestKey = 0; double bestScore = 0; BlockPos best = null;
+        for (var e : cells.entrySet()) {
+            if (surveyed.contains(e.getKey()) || e.getValue()[0] < 2) continue;
+            int[] c = e.getValue();
+            int x = c[1] / c[0], z = c[2] / c[0];
+            double score = c[0] / (1.0 + Math.sqrt(me0.distSqr(new BlockPos(x, me0.getY(), z))) / 24.0);
+            if (score > bestScore) { bestScore = score; bestKey = e.getKey(); best = new BlockPos(x, level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z); }
+        }
+        if (best == null) return null;
+        if (surveyPicks.merge(bestKey, 1, Integer::sum) > 8) surveyed.add(bestKey); // can't get there: stop trying this one
+        if (me0.distSqr(best) < 24 * 24) surveyed.add(bestKey);                        // arrived and found nothing reachable
+        dbg("forest heading " + best.toShortString() + " (" + (int) Math.sqrt(me0.distSqr(best)) + " blocks)");
+        return best;
+    }
+
+    private void wander(boolean forLogs) {
         if (wanderTo != null) {
             if (me.blockPosition().distSqr(wanderTo) < 9 || me.tickCount > wanderUntil || me.getNavigation().isDone()) wanderTo = null; else return;
         }
         if (me.tickCount < wanderCooldown) return;
+        if (forLogs) {
+            BlockPos h = forestHeading();
+            if (h != null) {
+                var path = me.getNavigation().createPath(h, 1);
+                if (path != null && me.getNavigation().moveTo(path, 1.0)) { wanderTo = h; wanderUntil = me.tickCount + 600; return; }
+                surveyed.add(net.minecraft.world.level.ChunkPos.asLong(h.getX() >> 4, h.getZ() >> 4)); // no way there (water, cliff): next best
+            }
+        }
         for (int tries = 0; tries < 6; tries++) {
             double a = me.getRandom().nextDouble() * Math.PI * 2, r = 12 + me.getRandom().nextInt(14);
             int x = (int) Math.floor(me.getX() + Math.cos(a) * r), z = (int) Math.floor(me.getZ() + Math.sin(a) * r);

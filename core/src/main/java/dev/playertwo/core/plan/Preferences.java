@@ -20,9 +20,12 @@ public final class Preferences {
     public final Set<String> preferredRecipes = new LinkedHashSet<>();
     public final Set<String> disabledRecipes = new LinkedHashSet<>();
     public final List<IdleWant> idleWants = new ArrayList<>();
+    public static final int IDLE_WANTS_V = 2;
 
-    /** Keep at least {@code stock} of any of these items on hand while idle. */
-    public record IdleWant(List<String> anyOf, int stock) {}
+    /** Keep at least {@code stock} of any of these items on hand while idle; {@code ordered} means try them in list order, not by preference rank. */
+    public record IdleWant(List<String> anyOf, int stock, boolean ordered) {
+        public IdleWant(List<String> anyOf, int stock) { this(anyOf, stock, false); }
+    }
 
     private static boolean matches(Set<String> set, String id) {
         if (set.contains(id)) return true;
@@ -58,13 +61,14 @@ public final class Preferences {
         readSet(o, "blacklist", blacklist); readSet(o, "whitelist", whitelist);
         readSet(o, "preferred_recipes", preferredRecipes); readSet(o, "disabled_recipes", disabledRecipes);
         if (o.has("preferred")) { preferred.clear(); o.getAsJsonArray("preferred").forEach(e -> preferred.add(e.getAsString())); }
-        if (o.has("idle_wants")) {
+        // A saved list from before the current defaults would pin the old chores; only a list written at this version is kept.
+        if (o.has("idle_wants") && o.has("idle_wants_v") && o.get("idle_wants_v").getAsInt() == IDLE_WANTS_V) {
             idleWants.clear();
             for (JsonElement e : o.getAsJsonArray("idle_wants")) {
                 JsonObject w = e.getAsJsonObject();
                 List<String> any = new ArrayList<>();
                 w.getAsJsonArray("any_of").forEach(x -> any.add(x.getAsString()));
-                idleWants.add(new IdleWant(any, w.get("stock").getAsInt()));
+                idleWants.add(new IdleWant(any, w.get("stock").getAsInt(), w.has("ordered") && w.get("ordered").getAsBoolean()));
             }
         }
     }
@@ -81,8 +85,8 @@ public final class Preferences {
         o.add("preferred", arr(preferred));
         o.add("preferred_recipes", arr(preferredRecipes)); o.add("disabled_recipes", arr(disabledRecipes));
         JsonArray w = new JsonArray();
-        for (IdleWant iw : idleWants) { JsonObject x = new JsonObject(); x.add("any_of", arr(iw.anyOf())); x.addProperty("stock", iw.stock()); w.add(x); }
-        o.add("idle_wants", w);
+        for (IdleWant iw : idleWants) { JsonObject x = new JsonObject(); x.add("any_of", arr(iw.anyOf())); x.addProperty("stock", iw.stock()); if (iw.ordered()) x.addProperty("ordered", true); w.add(x); }
+        o.add("idle_wants", w); o.addProperty("idle_wants_v", IDLE_WANTS_V);
         return new GsonBuilder().setPrettyPrinting().create().toJson(o);
     }
 

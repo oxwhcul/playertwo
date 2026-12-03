@@ -77,7 +77,8 @@ public final class Companion {
             int have = 0;
             for (String item : w.anyOf()) have += inv.getOrDefault(item, 0);
             if (have >= w.stock()) continue;
-            String target = w.anyOf().stream().filter(prefs::mayGather).min(Comparator.comparingInt(prefs::rank)).orElse(null);
+            var allowed = w.anyOf().stream().filter(prefs::mayGather);
+            String target = (w.ordered() ? allowed.findFirst() : allowed.min(Comparator.comparingInt(prefs::rank))).orElse(null);
             if (target == null) continue;
             return Optional.of(new Goal.Obtain(target, inv.getOrDefault(target, 0) + (w.stock() - have)));
         }
@@ -89,7 +90,34 @@ public final class Companion {
         start(new Goal.Follow(), false);
     }
 
+    private int retargetTick;
+
+    /**
+     * Idle wants name a group ("any log"): work on whichever member is cheapest to get right now (the kind of tree in view),
+     * so a birch forest isn't searched for oak. The want's stock is what's counted, whatever mix is held.
+     */
+    private Goal.Obtain retargetIdle(Goal.Obtain o) {
+        var inv = body.inventory();
+        for (var w : prefs.idleWants) {
+            if (!w.anyOf().contains(o.item()) || w.ordered()) continue;
+            int have = 0;
+            for (String item : w.anyOf()) have += inv.getOrDefault(item, 0);
+            String best = o.item(); double bestCost = Double.MAX_VALUE;
+            for (String item : w.anyOf().stream().filter(prefs::mayGather).sorted(Comparator.comparingInt(prefs::rank)).toList()) {
+                Plan p = planner.plan(item, inv.getOrDefault(item, 0) + 1, inv);
+                if (p.feasible() && p.cost() < bestCost - 1e-9) { bestCost = p.cost(); best = item; }
+            }
+            if (best.equals(o.item())) return o;
+            body.debug("retarget idle " + o.item() + " -> " + best);
+            Goal.Obtain n = new Goal.Obtain(best, inv.getOrDefault(best, 0) + Math.max(1, w.stock() - have));
+            start(n, true);
+            return n;
+        }
+        return o;
+    }
+
     private void tickObtain(Goal.Obtain o) {
+        if (idleDriven && (!planned || ++retargetTick % 100 == 0)) { o = retargetIdle(o); }
         if (body.inventory().getOrDefault(o.item(), 0) >= o.count()) {
             if (body.tidyUp() == Status.RUNNING) return; // finish the tree, take scaffolding down
             finish("Got " + o.count() + " " + o.item() + "."); return;
