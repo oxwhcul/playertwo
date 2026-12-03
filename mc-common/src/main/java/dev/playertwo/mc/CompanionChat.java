@@ -66,6 +66,6 @@ public final class CompanionChat {
         if (g instanceof Goal.Stay) return "Staying here.";
         if (g instanceof Goal.Farm) return "I'll tend the crops.";
         if (g instanceof Goal.Unload) return "Unloading.";
-        return "Guarding you.";
+        return "Flattening.";
     }
 }

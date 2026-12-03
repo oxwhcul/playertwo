@@ -320,15 +320,23 @@ class PlannerTest {
             public void say(String m) { said.add(m); }
         };
         var c = new Companion(body, new Planner(k, ad));
-        c.setGoal(new Goal.Guard());
+        c.setGoal(new Goal.Stay());
         c.setGoal(new Goal.Unload());
         c.tick();
         assertTrue(c.goal() instanceof Goal.Unload);
         result[0] = Status.SUCCESS; c.tick();
-        assertTrue(c.goal() instanceof Goal.Guard);
+        assertTrue(c.goal() instanceof Goal.Stay);
         c.setGoal(new Goal.Unload()); result[0] = Status.FAILED; c.tick();
-        assertTrue(c.goal() instanceof Goal.Guard);
+        assertTrue(c.goal() instanceof Goal.Stay);
         assertEquals(2, said.size());
+    }
+
+    @Test
+    void guardMeansFollowAndFlattenIsUnderstood() {
+        var parser = new CommandParser(List.of("minecraft:dirt"));
+        assertEquals(new Goal.Follow(), parser.parse("guard me").orElseThrow());
+        assertEquals(new Goal.Flatten(), parser.parse("flatten the area").orElseThrow());
+        assertEquals(new Goal.Flatten(), parser.parse("level this ground").orElseThrow());
     }
 
     @Test

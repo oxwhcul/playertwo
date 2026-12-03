@@ -39,6 +39,9 @@ public final class PlayerTwoForge {
                 PlayerTwoCommon.dataReloaded(net.minecraftforge.server.ServerLifecycleHooks.getCurrentServer());
         });
         MinecraftForge.EVENT_BUS.addListener((ServerChatEvent e) -> PlayerTwoCommon.chat(e.getPlayer(), e.getRawText()));
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.entity.player.PlayerInteractEvent.RightClickBlock e) -> {
+            if (e.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND && e.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp && PlayerTwoCommon.useBlock(sp, e.getPos())) e.setCanceled(true);
+        });
         MinecraftForge.EVENT_BUS.addListener((RegisterCommandsEvent e) -> PlayerTwoCommon.commands(e.getDispatcher()));
         if (FMLEnvironment.dist == Dist.CLIENT) ForgeClient.init(modBus);
     }

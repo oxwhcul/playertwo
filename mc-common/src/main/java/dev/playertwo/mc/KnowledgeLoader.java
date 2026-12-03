@@ -148,7 +148,7 @@ public final class KnowledgeLoader {
     private static final net.minecraft.tags.TagKey<Block> ORES = net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK, Compat.id("c:ores"));
 
     /** Things the world generates in bulk: breaking one is a real way to get the item even if a recipe also makes it. */
-    private static boolean isWorldgenMaterial(BlockState s) {
+    static boolean isWorldgenMaterial(BlockState s) {
         return s.is(BlockTags.LOGS) || s.is(BlockTags.LEAVES) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.BASE_STONE_NETHER)
                 || s.is(BlockTags.DIRT) || s.is(BlockTags.SAND) || s.is(BlockTags.ICE) || s.is(BlockTags.SNOW) || s.is(BlockTags.TERRACOTTA)
                 || s.is(BlockTags.FLOWERS) || s.is(BlockTags.CROPS) || s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES)

@@ -18,7 +18,8 @@ public interface Body {
     default java.util.Set<String> nearbyStations() { return java.util.Set.of(); }
     Status followOwner(double comfortableDistance);
     Status stay();
-    Status guardOwner();
+    /** One step of clearing everything above the marked level; SUCCESS when nothing is left, FAILED if some of it can't be removed. */
+    default Status flatten() { return Status.FAILED; }
     /** One step of harvesting ripe crops and replanting; FAILED when there is nothing to do. */
     default Status farm() { return Status.FAILED; }
     /** One step of unloading surplus into a nearby container; SUCCESS when done, FAILED if there is no container or it is full. */

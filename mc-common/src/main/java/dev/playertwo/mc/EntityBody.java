@@ -37,7 +37,7 @@ final class EntityBody implements Body {
     /** A gather step may go this long without any sign of progress (movement, loot, digging) before the brain re-plans... */
     private static final int GIVE_UP_TICKS = 20 * 60;
     /** ...and never this long overall, however busy it looks: a staircase down plus a branch is slow, an endless loop isn't allowed. */
-    private static final int HARD_CAP_TICKS = 20 * 900;
+    private static final int HARD_CAP_TICKS = 20 * 1800;
     private int jobTotalTicks;
 
     private final CompanionEntity me;
@@ -149,6 +149,7 @@ final class EntityBody implements Body {
         watchdog();
         if (me.tickCount % 200 == 0 && DebugLog.on()) dbg("snapshot " + debugSnapshot());
         pickUpItems();
+        swim();
         if (--seenCooldown <= 0) { seenCooldown = 100; scanSeen(); }
         if (attackCooldown > 0) attackCooldown--;
     }
@@ -224,31 +225,72 @@ final class EntityBody implements Body {
         else level().getServer().getPlayerList().broadcastSystemMessage(c, false);
     }
 
+    private BlockPos followFrom;
+    private int followStillSince;
+
     @Override
     public Status followOwner(double comfortable) {
         ServerPlayer owner = me.ownerPlayer();
         if (owner == null || owner.level() != me.level()) return Status.RUNNING;
+        LivingEntity threat = threatTo(owner);
+        if (threat != null) { fight(threat); return Status.RUNNING; }
         double d = me.distanceToSqr(owner);
-        if (d > 30 * 30) { me.teleportTo(owner.getX(), owner.getY(), owner.getZ()); me.getNavigation().stop(); }
+        // Left behind, or not getting any closer for a while (a cliff, a river, a hole): come the way a pet would.
+        if (followFrom == null || d <= (comfortable + 3) * (comfortable + 3) || me.blockPosition().distSqr(followFrom) > 4) { followFrom = me.blockPosition(); followStillSince = me.tickCount; }
+        if (SettingsStore.SETTINGS.teleport && owner.onGround() && (d > 24 * 24 || me.tickCount - followStillSince > 100)) {
+            me.teleportTo(owner.getX(), owner.getY(), owner.getZ()); me.getNavigation().stop(); followFrom = null;
+        }
         else if (d > comfortable * comfortable) me.getNavigation().moveTo(owner, 1.1);
         else me.getNavigation().stop();
         me.getLookControl().setLookAt(owner);
         return Status.RUNNING;
     }
 
+    /** Only what is actually attacking: a mob targeting the owner or us, or whatever last hit the owner. Neutral mobs are left alone. */
+    private LivingEntity threatTo(ServerPlayer owner) {
+        return level().getEntitiesOfClass(Mob.class, owner.getBoundingBox().inflate(10), m -> m.isAlive() && m instanceof Enemy
+                && (m.getTarget() == owner || m.getTarget() == me || owner.getLastHurtByMob() == m))
+                .stream().min(Comparator.comparingDouble(me::distanceToSqr)).orElse(null);
+    }
+
     @Override
     public Status stay() { me.getNavigation().stop(); return Status.RUNNING; }
 
-    @Override
-    public Status guardOwner() {
-        followOwner(5.0);
-        ServerPlayer owner = me.ownerPlayer();
-        Vec3 c = owner != null ? owner.position() : me.position();
-        LivingEntity threat = level().getEntitiesOfClass(LivingEntity.class, new net.minecraft.world.phys.AABB(c, c).inflate(10),
-                e -> e instanceof Enemy && e.isAlive()).stream().min(Comparator.comparingDouble(me::distanceToSqr)).orElse(null);
-        if (threat != null) fight(threat);
-        return Status.RUNNING;
+    // ---- water ------------------------------------------------------------------------
+
+    private int waterTicks;
+
+    /** Push against currents toward where we're headed; if still in the water after 10 s, get out (when teleporting is allowed). */
+    private void swim() {
+        if (!me.isInWater()) { waterTicks = 0; return; }
+        BlockPos to = me.getNavigation().getTargetPos();
+        if (to != null && !me.getNavigation().isDone()) {
+            Vec3 d = Vec3.atBottomCenterOf(to).subtract(me.position());
+            double flat = Math.hypot(d.x, d.z);
+            if (flat > 0.3) me.setDeltaMovement(me.getDeltaMovement().add(d.x / flat * 0.03, d.y > 0 ? 0.02 : 0, d.z / flat * 0.03));
+        }
+        if (++waterTicks < 200 || !SettingsStore.SETTINGS.teleport) return;
+        waterTicks = 0;
+        BlockPos dry = nearestDrySpot();
+        if (dry == null) return;
+        dbg("stuck in water: teleporting to " + dry.toShortString());
+        me.teleportTo(dry.getX() + 0.5, dry.getY(), dry.getZ() + 0.5);
+        me.getNavigation().stop();
     }
+
+    private BlockPos nearestDrySpot() {
+        BlockPos c = me.blockPosition(), best = null; double bd = Double.MAX_VALUE;
+        for (BlockPos p : BlockPos.betweenClosed(c.offset(-10, -3, -10), c.offset(10, 8, 10))) {
+            double d = p.distSqr(c);
+            if (d >= bd) continue;
+            BlockState floor = level().getBlockState(p.below());
+            if (floor.getCollisionShape(level(), p.below()).isEmpty()) continue;
+            if (open(p) && open(p.above())) { bd = d; best = p.immutable(); }
+        }
+        return best;
+    }
+
+    private boolean open(BlockPos p) { return level().getBlockState(p).getCollisionShape(level(), p).isEmpty() && level().getFluidState(p).isEmpty(); }
 
     // ---- gathering ----------------------------------------------------------------
 
@@ -257,7 +299,7 @@ final class EntityBody implements Body {
         if (stuckAbort()) return Status.FAILED;
         if (escaping && ascend()) { markWork(); return Status.RUNNING; }
         String key = item + "|" + count + "|" + source.id();
-        if (!key.equals(jobKey)) { jobKey = key; jobBaseline = count(item); jobTicks = 0; jobTotalTicks = 0; target = null; mining = 0; surveyed.clear(); surveyPicks.clear(); }
+        if (!key.equals(jobKey)) { jobKey = key; wanted = source.kind() == Source.Kind.BLOCK ? wantedBlocks(item, source) : Set.of(); lastBulk = null; jobBaseline = count(item); jobTicks = 0; jobTotalTicks = 0; target = null; mining = 0; surveyed.clear(); surveyPicks.clear(); }
         if (count(item) - jobBaseline >= count) { endJob(); return Status.SUCCESS; }
         if (++jobTicks > GIVE_UP_TICKS || ++jobTotalTicks > HARD_CAP_TICKS) { endJob(); return Status.FAILED; }
         switch (source.kind()) {
@@ -277,13 +319,14 @@ final class EntityBody implements Body {
         Block block = BuiltInRegistries.BLOCK.get(Compat.id(src.id()));
         if (restocking && restock()) { noProgress = 0; return Status.RUNNING; }
         if (detour != null && level().getBlockState(detour).isAir()) { detour = null; mining = 0; }
-        if (target != null && !level().getBlockState(target).is(block)) { target = null; detour = null; mining = 0; }
+        if (target != null && !level().getBlockState(target).is(block) && !wanted.contains(level().getBlockState(target).getBlock())) { target = null; detour = null; mining = 0; }
         if (target == null) {
             if (--scanCooldown > 0) { if (prospecting(src.id())) prospect(block, src.id()); return Status.RUNNING; } // keep digging between looks around
             scanCooldown = 20;
             skipUntil.values().removeIf(t -> t < me.tickCount);
             if (approachDrops()) return Status.RUNNING; // collect what we just broke before digging more
-            target = findBlock(block);
+            Set<Block> any = new HashSet<>(wanted); any.add(block);
+            target = findBlock(any);
             bestDist = Double.MAX_VALUE; noProgress = 0;
             if (target == null) {
                 if (prospect(block, src.id())) return Status.RUNNING; // nothing in sight: dig where it's found, the way a player would
@@ -298,7 +341,9 @@ final class EntityBody implements Body {
         double dist = me.getEyePosition().distanceToSqr(center);
         // Out of arm's reach overhead (top of a trunk): pillar up. A path to it "succeeds" by stopping underneath, so don't wait for it to fail.
         // A jump already under way is finished first, or the block would never be placed.
-        boolean overhead = dist > REACH_SQ && center.y - me.getEyeY() > 2.8 && Math.hypot(center.x - me.getX(), center.z - me.getZ()) <= 4.0;
+        double flat = Math.hypot(center.x - me.getX(), center.z - me.getZ());
+        // ...or high above its own ground (a trunk with the bottom knocked out): walking closer will never bring it into reach.
+        boolean overhead = dist > REACH_SQ && center.y - me.getEyeY() > 2.8 && (flat <= 4.0 || flat <= 16.0 && work.getY() - groundUnder(work) >= 3);
         if (!escaping && detour == null && (overhead || pillarBase != null) && climbToward(work)) { noProgress = 0; return Status.RUNNING; }
         if (dist > REACH_SQ) {
             // Give up on blocks we can't get closer to (walled off, across water...) for a while.
@@ -336,6 +381,8 @@ final class EntityBody implements Body {
             fake.gameMode.destroyBlock(work);
             absorbFresh(new net.minecraft.world.phys.AABB(work).inflate(4.0));
             if (state.is(BlockTags.LOGS)) { lastLog = work; treeAnchor = work; tidyTicks = 0; }
+            if (isOre(state)) { lastOre = work; veinAnchor = work; veinBlock = state.getBlock(); tidyTicks = 0; }
+            if (detour == null && isBulk(state)) lastBulk = work;
             if (tool.isEmpty()) cleanEmpty();
             if (detour != null) detour = null; else target = null;
             mining = 0;
@@ -356,6 +403,55 @@ final class EntityBody implements Body {
         BlockPos p = hit.getBlockPos(); BlockState st = level().getBlockState(p);
         if (st.isAir() || st.getDestroySpeed(level(), p) < 0 || !PrefsStore.PREFS.mayBreak(BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString())) return null;
         return p;
+    }
+
+    // ---- how each kind of material is taken ---------------------------------------------
+
+    private Set<Block> wanted = Set.of();
+    private BlockPos lastOre, veinAnchor, lastBulk;
+    private Block veinBlock;
+
+    /** Every natural block that gives the item with the same tool: grass blocks as well as dirt, deepslate ore as well as stone ore. */
+    private Set<Block> wantedBlocks(String item, Source source) {
+        Set<Block> out = new HashSet<>();
+        out.add(BuiltInRegistries.BLOCK.get(Compat.id(source.id())));
+        for (Source s : KnowledgeLoader.KNOWLEDGE.sourcesFor(item)) {
+            if (s.kind() != Source.Kind.BLOCK || s.yield() < 0.5 || !Objects.equals(s.tool(), source.tool()) || !PrefsStore.PREFS.mayBreak(s.id())) continue;
+            Block b = BuiltInRegistries.BLOCK.get(Compat.id(s.id()));
+            if (KnowledgeLoader.isWorldgenMaterial(b.defaultBlockState())) out.add(b); // never someone's cobblestone wall
+        }
+        return out;
+    }
+
+    private static final net.minecraft.tags.TagKey<Block> C_ORES = net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK, Compat.id("c:ores"));
+    private static final net.minecraft.tags.TagKey<Block> FORGE_ORES = net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK, Compat.id("forge:ores"));
+
+    private static boolean isOre(BlockState s) {
+        return s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.is(BlockTags.COPPER_ORES) || s.is(BlockTags.GOLD_ORES) || s.is(BlockTags.DIAMOND_ORES)
+                || s.is(BlockTags.REDSTONE_ORES) || s.is(BlockTags.LAPIS_ORES) || s.is(BlockTags.EMERALD_ORES) || s.is(C_ORES) || s.is(FORGE_ORES);
+    }
+
+    /** Material that comes in great masses, where the shape of the hole left behind matters. */
+    private static boolean isBulk(BlockState s) {
+        return s.is(BlockTags.DIRT) || s.is(BlockTags.SAND) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.BASE_STONE_NETHER)
+                || s.is(net.minecraft.world.level.block.Blocks.GRAVEL);
+    }
+
+    /** Fluid close enough that digging here would leave a waterfall or a bog. */
+    private boolean nearWater(BlockPos p) {
+        for (BlockPos q : BlockPos.betweenClosed(p.offset(-3, -1, -3), p.offset(3, 1, 3))) if (!level().getFluidState(q).isEmpty()) return true;
+        return false;
+    }
+
+    /** Y of the first standable space below {@code p} (leaves don't count as ground). */
+    private int groundUnder(BlockPos p) {
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos().set(p);
+        for (int i = 0; i < 40; i++) {
+            m.move(0, -1, 0);
+            BlockState s = level().getBlockState(m);
+            if (!s.is(BlockTags.LEAVES) && !s.is(BlockTags.LOGS) && !s.getCollisionShape(level(), m).isEmpty()) return m.getY() + 1;
+        }
+        return p.getY() - 40;
     }
 
     // ---- no x-ray: only what a player could see ---------------------------------------------
@@ -548,6 +644,7 @@ final class EntityBody implements Body {
     // ---- keeping blocks to build with ----------------------------------------------------
 
     private static final int RESTOCK = 8;
+    private int restockWant = RESTOCK;
     private boolean restocking;
     private BlockPos restockAt;
     private int restockBlockedUntil;
@@ -560,7 +657,7 @@ final class EntityBody implements Body {
 
     /** Short of blocks with something out of reach: dig a few from nearby, the way a player would. False when done or nothing is diggable. */
     private boolean restock() {
-        if (scaffoldCount() >= RESTOCK) { restocking = false; restockAt = null; return false; }
+        if (scaffoldCount() >= restockWant) { restocking = false; restockAt = null; return false; }
         if (restockAt != null && level().getBlockState(restockAt).isAir()) restockAt = null;
         if (restockAt == null) {
             if (approachDrops()) return true;
@@ -592,7 +689,7 @@ final class EntityBody implements Body {
             if (x == 0 && z == 0 && y < 0) continue;
             BlockState s = level().getBlockState(m);
             if (!(s.is(BlockTags.DIRT) || pick && s.is(BlockTags.BASE_STONE_OVERWORLD))) continue;
-            if (skipUntil.containsKey(m) || unsafe(m) || !PrefsStore.PREFS.mayBreak(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString())) continue;
+            if (skipUntil.containsKey(m) || unsafe(m) || nearWater(m) || !PrefsStore.PREFS.mayBreak(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString())) continue;
             double d = x * x + y * y + z * z;
             if (d < bestD && visible(m)) { bestD = d; best = m.immutable(); }
         }
@@ -603,10 +700,11 @@ final class EntityBody implements Body {
     /** The target is above anything we can walk to: go to its foot, then jump-and-place blocks beneath us until it's in reach. */
     private boolean climbToward(BlockPos t) {
         if (t.getY() - me.getY() < 2.0) return false;
-        if (scaffoldItem() == null) {
-            if (me.tickCount < restockBlockedUntil) return false;
-            restocking = true; pillarBase = null;
-            return true;
+        // Fetch enough before starting up: a tall trunk needs more than a handful, and there's nothing to dig from the top of a pillar.
+        int need = Math.max(1, Math.min(32, t.getY() - me.getBlockY() - 3));
+        if (!escaping && (scaffoldItem() == null || scaffold.isEmpty() && pillarBase == null && scaffoldCount() < need)) { // down a hole there's nowhere to go fetching
+            if (me.tickCount >= restockBlockedUntil) { restocking = true; restockWant = Math.max(RESTOCK, need); pillarBase = null; return true; }
+            if (scaffoldItem() == null) return false;
         }
         double h = Math.hypot(me.getX() - (t.getX() + 0.5), me.getZ() - (t.getZ() + 0.5));
         if (h > 2.6) {
@@ -614,7 +712,7 @@ final class EntityBody implements Body {
                 BlockPos best = null; double bd = Double.MAX_VALUE;
                 for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
                     int nx = t.getX() + dir.getStepX(), nz = t.getZ() + dir.getStepZ();
-                    BlockPos g = new BlockPos(nx, level().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, nx, nz), nz);
+                    BlockPos g = new BlockPos(nx, groundUnder(new BlockPos(nx, t.getY(), nz)), nz);
                     double d = g.distSqr(me.blockPosition());
                     if (d < bd) { bd = d; best = g; }
                 }
@@ -674,7 +772,7 @@ final class EntityBody implements Body {
     @Override
     public Status tidyUp() {
         markWork();
-        if (tidyTicks++ > 20 * 90) { treeAnchor = null; scaffold.clear(); tidyTicks = 0; return Status.SUCCESS; }
+        if (tidyTicks++ > 20 * 90) { treeAnchor = null; veinAnchor = null; scaffold.clear(); tidyTicks = 0; return Status.SUCCESS; }
         if (treeAnchor != null) {
             BlockPos next = nextTreeLog();
             if (next != null) {
@@ -684,6 +782,15 @@ final class EntityBody implements Body {
                 return Status.RUNNING;
             }
             treeAnchor = null;
+        }
+        if (veinAnchor != null) {
+            BlockPos next = nextOfVein();
+            if (next != null) {
+                if (!next.equals(target)) { target = next; detour = null; mining = 0; bestDist = Double.MAX_VALUE; noProgress = 0; }
+                if (mineStep(new Source(Source.Kind.BLOCK, BuiltInRegistries.BLOCK.getKey(veinBlock).toString(), 1, 1, null)) == Status.FAILED) veinAnchor = null;
+                return Status.RUNNING;
+            }
+            veinAnchor = null;
         }
         if (!scaffold.isEmpty()) return tearDownScaffold();
         tidyTicks = 0;
@@ -700,33 +807,124 @@ final class EntityBody implements Body {
             if (level().getBlockState(p).is(BlockTags.LOGS) && seen.add(p)) queue.add(p);
         }
         BlockPos best = null;
-        while (!queue.isEmpty() && seen.size() < 300) {
+        while (!queue.isEmpty() && seen.size() < 1000) {
             BlockPos p = queue.poll();
             if (!skipUntil.containsKey(p) && (best == null || p.getY() < best.getY() || p.getY() == best.getY() && p.distSqr(me.blockPosition()) < best.distSqr(me.blockPosition()))) best = p;
             for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
                 BlockPos q = p.offset(x, y, z);
-                if (Math.abs(q.getX() - a.getX()) <= 6 && Math.abs(q.getZ() - a.getZ()) <= 6 && q.getY() - a.getY() <= 24 && level().getBlockState(q).is(BlockTags.LOGS) && seen.add(q)) queue.add(q);
+                if (Math.abs(q.getX() - a.getX()) <= 8 && Math.abs(q.getZ() - a.getZ()) <= 8 && q.getY() - a.getY() <= 40 && level().getBlockState(q).is(BlockTags.LOGS) && seen.add(q)) queue.add(q);
             }
         }
         return best;
     }
 
-    private BlockPos findBlock(Block block) {
+    /** The nearest block of the same ore touching the vein we're on that we haven't given up on. */
+    private BlockPos nextOfVein() {
+        BlockPos best = null; double bd = Double.MAX_VALUE;
+        for (BlockPos q : BlockPos.betweenClosed(veinAnchor.offset(-2, -2, -2), veinAnchor.offset(2, 2, 2))) {
+            if (!level().getBlockState(q).is(veinBlock) || skipUntil.containsKey(q) || !exposed(q) || unsafe(q)) continue;
+            double d = q.distSqr(me.blockPosition());
+            if (d < bd) { bd = d; best = q.immutable(); }
+        }
+        return best;
+    }
+
+    private BlockPos findBlock(Block block) { return findBlock(Set.of(block)); }
+
+    /**
+     * The best visible block of any of these. Ordinary things: nearest, low first. Trees: finish the one we're in. Ores: finish
+     * the vein. Dirt, sand and stone: grow one tidy cut, two high from our feet, away from water.
+     */
+    private BlockPos findBlock(Set<Block> blocks) {
         BlockPos c = me.blockPosition(), best = null;
         double bestD = Double.MAX_VALUE;
-        boolean logs = block.defaultBlockState().is(BlockTags.LOGS);
-        boolean wet = !block.defaultBlockState().getFluidState().isEmpty();
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
         for (int x = -SCAN_RADIUS; x <= SCAN_RADIUS; x++) for (int y = -SCAN_RADIUS / 2; y <= SCAN_RADIUS / 2; y++) for (int z = -SCAN_RADIUS; z <= SCAN_RADIUS; z++) {
             m.set(c.getX() + x, c.getY() + y, c.getZ() + z);
-            if (!level().getBlockState(m).is(block) || skipUntil.containsKey(m)) continue;
+            BlockState s = level().getBlockState(m);
+            if (!blocks.contains(s.getBlock()) || skipUntil.containsKey(m)) continue;
+            boolean logs = s.is(BlockTags.LOGS), wet = !s.getFluidState().isEmpty(), bulk = isBulk(s);
             if (!wet && !logs && unsafe(m)) continue; // under or beside water/lava: a player digs somewhere drier
-            // Prefer low blocks (trunk bases) and nearby ones.
-            double d = x * x + z * z + y * y + Math.max(0, y) * 4.0;
-            if (lastLog != null && logs && m.distSqr(lastLog) < 49) d *= 0.05; // finish the tree we're in before starting another
-            if (d < bestD && visible(m)) { bestD = d; best = m.immutable(); }
+            double d;
+            if (bulk) {
+                if (x == 0 && z == 0 && y < 0) continue; // never the block we're standing on
+                d = x * x + y * y + z * z + (y == 0 || y == 1 ? 0 : y == -1 ? 8 : 60);
+                if (lastBulk != null) d += 3 * m.distSqr(lastBulk); // carry on from where we left off
+            } else {
+                d = x * x + z * z + y * y + Math.max(0, y) * 4.0; // prefer low blocks (trunk bases) and nearby ones
+                if (logs && lastLog != null && m.distSqr(lastLog) < 49) d *= 0.05;
+                if (lastOre != null && isOre(s) && m.distSqr(lastOre) < 10) d *= 0.05;
+            }
+            if (d < bestD && visible(m) && !(bulk && nearWater(m))) { bestD = d; best = m.immutable(); }
         }
         return best;
+    }
+
+    // ---- flattening ---------------------------------------------------------------------
+
+    private BlockPos flattenAt, flattenTarget;
+    private int flattenSkipped;
+    private static final int FLATTEN_HEIGHT = 32;
+
+    void flattenAt(BlockPos mark) { flattenAt = mark; flattenTarget = null; flattenSkipped = 0; bestDist = Double.MAX_VALUE; }
+
+    @Override
+    public Status flatten() {
+        if (stuckAbort() && flattenTarget != null) { skipUntil.put(flattenTarget, me.tickCount + 1200); flattenTarget = null; flattenSkipped++; }
+        if (flattenAt == null) { // asked in chat without marking a block: the level the owner stands on
+            ServerPlayer owner = me.ownerPlayer();
+            flattenAt((owner != null ? owner.blockPosition() : me.blockPosition()).below());
+        }
+        if (restocking && restock()) return Status.RUNNING;
+        if (detour != null && level().getBlockState(detour).isAir()) detour = null;
+        if (flattenTarget != null && !removable(flattenTarget)) { flattenTarget = null; detour = null; mining = 0; }
+        if (flattenTarget == null) {
+            skipUntil.values().removeIf(t -> t < me.tickCount);
+            flattenTarget = nextToFlatten();
+            mining = 0; bestDist = Double.MAX_VALUE; noProgress = 0;
+            if (flattenTarget == null) {
+                if (!scaffold.isEmpty()) return tearDownScaffold();
+                flattenAt = null;
+                return flattenSkipped == 0 ? Status.SUCCESS : Status.FAILED;
+            }
+        }
+        BlockPos work = detour != null ? detour : flattenTarget;
+        Vec3 c = Vec3.atCenterOf(work);
+        me.getLookControl().setLookAt(c.x, c.y, c.z);
+        double dist = me.getEyePosition().distanceToSqr(c);
+        if ((dist > REACH_SQ && c.y - me.getEyeY() > 2.8 && Math.hypot(c.x - me.getX(), c.z - me.getZ()) <= 4.0 || pillarBase != null) && detour == null && climbToward(work)) return Status.RUNNING;
+        if (dist > REACH_SQ) {
+            if (dist < bestDist - 0.25) { bestDist = dist; noProgress = 0; }
+            else if (++noProgress > 80) { skipUntil.put(flattenTarget, me.tickCount + 1200); flattenTarget = null; flattenSkipped++; return Status.RUNNING; }
+            if (me.getNavigation().isDone() && !me.getNavigation().moveTo(c.x, c.y, c.z, 1.0)) me.getMoveControl().setWantedPosition(c.x, me.getY(), c.z, 1.0);
+            return Status.RUNNING;
+        }
+        me.getNavigation().stop();
+        if (mineCell(work)) { if (detour != null) detour = null; else flattenTarget = null; }
+        return Status.RUNNING;
+    }
+
+    /** Solid or plant, and ours to break: not containers or machines, nothing protected, nothing holding back a fluid. */
+    private boolean removable(BlockPos p) {
+        BlockState s = level().getBlockState(p);
+        return !s.isAir() && s.getFluidState().isEmpty() && s.getDestroySpeed(level(), p) >= 0 && level().getBlockEntity(p) == null
+                && PrefsStore.PREFS.mayBreak(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString()) && !unsafe(p);
+    }
+
+    /** Highest layer first, nearest within it, so nothing is left hanging and we're never buried. */
+    private BlockPos nextToFlatten() {
+        int r = SettingsStore.SETTINGS.flattenRadius;
+        for (int y = flattenAt.getY() + FLATTEN_HEIGHT; y > flattenAt.getY(); y--) {
+            BlockPos best = null; double bd = Double.MAX_VALUE;
+            for (int x = -r; x <= r; x++) for (int z = -r; z <= r; z++) {
+                BlockPos p = new BlockPos(flattenAt.getX() + x, y, flattenAt.getZ() + z);
+                if (skipUntil.containsKey(p) || !removable(p)) continue;
+                double d = p.distSqr(me.blockPosition());
+                if (d < bd) { bd = d; best = p; }
+            }
+            if (best != null) return best;
+        }
+        return null;
     }
 
     private BlockPos cropTarget;

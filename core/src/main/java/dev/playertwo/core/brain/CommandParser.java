@@ -14,9 +14,9 @@ public final class CommandParser {
 
     public Optional<Goal> parse(String text) {
         String t = text.toLowerCase(Locale.ROOT).trim().replaceAll("[.!?]+$", "");
-        if (t.matches("(follow( me)?|come( here)?|come with me)")) return Optional.of(new Goal.Follow());
+        if (t.matches("(follow( me)?|come( here)?|come with me|guard( me)?|protect( me)?)")) return Optional.of(new Goal.Follow());
         if (t.matches("(stay|wait|stop|stay here|hold)")) return Optional.of(new Goal.Stay());
-        if (t.matches("(guard( me)?|protect( me)?)")) return Optional.of(new Goal.Guard());
+        if (t.matches("(flatten|level)( (the |this )?(area|ground|land))?")) return Optional.of(new Goal.Flatten());
         if (t.matches("(farm|harvest|tend( the)? (crops|farm)|farm for me|harvest( the)? crops)")) return Optional.of(new Goal.Farm());
         if (t.matches("(unload|unload (your )?(inventory|stuff|items)|drop (it )?off|drop off (your )?(stuff|items|inventory)|empty (out )?(your )?(inventory|backpack)|store (your )?(stuff|items)|put (your )?(stuff|things|items) away|stash (your )?(stuff|items))")) return Optional.of(new Goal.Unload());
         Matcher m = GET.matcher(t);

@@ -57,10 +57,18 @@ final class CompanionCommand {
                                     src.sendSuccess(() -> Component.literal("Gave " + n + " x " + id), false);
                                     return 1;
                                 }))))
+                .then(Commands.literal("flatten").requires(src -> src.hasPermission(2))
+                        .then(Commands.argument("level", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
+                            var target = c.getSource().getLevel().getEntities(CompanionEntity.TYPE, e -> true).stream().findFirst().orElse(null);
+                            if (target == null) { c.getSource().sendFailure(Component.literal("No companion.")); return 0; }
+                            target.body().flattenAt(net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "level"));
+                            target.brain().setGoal(new dev.playertwo.core.brain.Goal.Flatten());
+                            return 1;
+                        })))
                 .then(Commands.literal("menu").executes(c -> {
                     if (!(c.getSource().getEntity() instanceof net.minecraft.server.level.ServerPlayer sp)) return 0;
                     var mine = CompanionChat.companionOf(sp);
-                    if (mine.isPresent()) ActionMenu.open(sp, mine.get()); else PrefsMenu.open(sp);
+                    if (mine.isPresent()) ActionMenu.open(sp, mine.get()); else PageMenu.open(sp, null, PageMenu.Page.LISTS);
                     return 1;
                 }))
                 .then(Commands.literal("status").executes(c -> {

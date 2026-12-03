@@ -63,7 +63,10 @@ public final class Companion {
             else if (st == Status.FAILED) { body.say("I couldn't unload (no container nearby, or it's full)."); start(resume, false); }
         }
         else if (goal instanceof Goal.Stay) body.stay();
-        else if (goal instanceof Goal.Guard) body.guardOwner();
+        else if (goal instanceof Goal.Flatten) {
+            Status st = body.flatten();
+            if (st != Status.RUNNING) { body.say(st == Status.SUCCESS ? "Flattened." : "I couldn't flatten all of it."); start(new Goal.Follow(), false); }
+        }
         else if (goal instanceof Goal.Farm) {
             // Nothing ripe for a while -> go back to following instead of idling at the field.
             if (body.farm() == Status.FAILED && ++farmIdle > 200) { farmIdle = 0; body.say("Nothing left to harvest."); start(new Goal.Follow(), false); }

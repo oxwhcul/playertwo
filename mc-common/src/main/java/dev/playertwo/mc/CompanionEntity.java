@@ -96,6 +96,20 @@ public class CompanionEntity extends PathfinderMob {
         return net.minecraft.world.InteractionResult.SUCCESS;
     }
 
+    private java.util.UUID markPlayer;
+    private int markUntil;
+
+    /** The next block this player shift+right-clicks (within 30 s) is the level to flatten to. */
+    void awaitMark(ServerPlayer p) { markPlayer = p.getUUID(); markUntil = tickCount + 600; quickPlayer = null; }
+
+    boolean takeMark(ServerPlayer p, net.minecraft.core.BlockPos pos) {
+        if (!p.getUUID().equals(markPlayer) || tickCount > markUntil) return false;
+        markPlayer = null;
+        body().flattenAt(pos);
+        brain().setGoal(new dev.playertwo.core.brain.Goal.Flatten());
+        return true;
+    }
+
     private java.util.UUID quickPlayer;
     private int quickUntil;
 

@@ -70,6 +70,19 @@ def standing_table(ox):
     gear = ["companion give minecraft:oak_planks 3", "companion give minecraft:stick 2"]
     return cmds, (ox + 2, -60, 5), gear, "get 1 wooden pickaxe", lambda y, inv, log: inv.get("minecraft:wooden_pickaxe", 0) >= 1 and not inv.get("minecraft:crafting_table")
 
+def floating_tree(ox):
+    cmds, pos, gear, order, _ = tree(ox)
+    cmds = cmds + [f"fill {ox+5} -60 5 {ox+5} -58 5 minecraft:air"]  # bottom three logs knocked out
+    return cmds, pos, [], "get 4 oak log", lambda y, inv, log: inv.get("minecraft:oak_log", 0) >= 4
+
+def dirt_stack(ox):
+    return [], (ox + 5, -60, 5), [], "get 64 dirt", lambda y, inv, log: inv.get("minecraft:dirt", 0) >= 64
+
+def flatten(ox):
+    cmds = [f"fill {ox+3} -60 3 {ox+7} -59 7 minecraft:dirt", f"setblock {ox+5} -58 5 minecraft:oak_planks"]
+    gear = [f"companion flatten {ox+5} -61 5"]
+    return cmds, (ox + 1, -60, 5), gear, None, lambda y, inv, log: "Flattened." in log
+
 def unload(ox):
     cmds = [f"setblock {ox+8} -60 5 minecraft:chest"]
     return cmds, (ox + 1, -60, 5), ["companion give minecraft:cobblestone 100", "companion give minecraft:oak_log 10"], "unload", lambda y, inv, log: "Unloaded." in log
@@ -82,7 +95,10 @@ SCENARIOS = [("craft a pickaxe from starting logs", 90, early_tool),
              ("fell a 7-log tree carrying no blocks", 300, tree_bare),
              ("dig down to 8 cobblestone", 270, stone),
              ("mine ore and smelt an iron ingot", 360, iron),
-             ("unload into a chest", 150, unload)]
+             ("unload into a chest", 150, unload),
+             ("take down a tree with its bottom knocked out", 240, floating_tree),
+             ("dig 64 dirt", 300, dirt_stack),
+             ("flatten an area to a marked block", 300, flatten)]
 
 results = []
 try:
@@ -96,7 +112,7 @@ try:
         mark = len(lines)
         send("execute positioned %d %d %d run companion spawn" % pos, 2)
         for c in gear: send(c)
-        send("companion tell " + order)
+        if order: send("companion tell " + order)
         t0, ok, y, inv = time.time(), False, None, {}
         while time.time() - t0 < limit and proc.poll() is None and not ok:
             time.sleep(3)

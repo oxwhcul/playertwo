@@ -38,6 +38,9 @@ public final class PlayerTwoNeoForge {
                 PlayerTwoCommon.dataReloaded(net.neoforged.neoforge.server.ServerLifecycleHooks.getCurrentServer());
         });
         NeoForge.EVENT_BUS.addListener((ServerChatEvent e) -> PlayerTwoCommon.chat(e.getPlayer(), e.getRawText()));
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickBlock e) -> {
+            if (e.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND && e.getEntity() instanceof net.minecraft.server.level.ServerPlayer sp && PlayerTwoCommon.useBlock(sp, e.getPos())) e.setCanceled(true);
+        });
         NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent e) -> PlayerTwoCommon.commands(e.getDispatcher()));
         if (FMLEnvironment.dist == Dist.CLIENT) NeoForgeClient.init(modBus);
     }

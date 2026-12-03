@@ -24,6 +24,9 @@ public final class Settings {
     public boolean debug = true;                    // trace goals, plans, steps and stuck events to logs/playertwo-debug.log
     public boolean autoLoot = true;                 // blocks/mobs it breaks or kills deposit straight into its inventory instead of spawning item entities
 
+    public boolean teleport = true;                 // like a pet: teleport to the owner when left behind, stuck or caught in a current
+    public int flattenRadius = 5;                   // "flatten" covers a square of 2r+1 blocks around the marked one
+
     public boolean llmEnabled() { return !llmEndpoint.isBlank() && !llmModel.isBlank(); }
 
     public void load(Reader r) {
@@ -31,6 +34,8 @@ public final class Settings {
         if (o.has("autonomy")) autonomy = Autonomy.valueOf(o.get("autonomy").getAsString().toUpperCase());
         if (o.has("debug")) debug = o.get("debug").getAsBoolean();
         if (o.has("auto_loot")) autoLoot = o.get("auto_loot").getAsBoolean();
+        if (o.has("teleport")) teleport = o.get("teleport").getAsBoolean();
+        if (o.has("flatten_radius")) flattenRadius = Math.max(1, Math.min(16, o.get("flatten_radius").getAsInt()));
         if (o.has("llm")) {
             JsonObject l = o.getAsJsonObject("llm");
             if (l.has("protocol")) llmProtocol = l.get("protocol").getAsString();
@@ -46,6 +51,8 @@ public final class Settings {
         o.addProperty("autonomy", autonomy.name());
         o.addProperty("auto_loot", autoLoot);
         o.addProperty("debug", debug);
+        o.addProperty("teleport", teleport);
+        o.addProperty("flatten_radius", flattenRadius);
         JsonObject l = new JsonObject();
         l.addProperty("json_mode", llmJsonMode);
         l.addProperty("protocol", llmProtocol); l.addProperty("endpoint", llmEndpoint);

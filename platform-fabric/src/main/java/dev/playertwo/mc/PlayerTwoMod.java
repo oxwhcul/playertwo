@@ -24,6 +24,9 @@ public final class PlayerTwoMod implements ModInitializer {
         ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, rm, ok) -> { if (ok) PlayerTwoCommon.dataReloaded(server); });
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> PlayerTwoCommon.serverStopped());
         ServerMessageEvents.CHAT_MESSAGE.register((msg, sender, params) -> PlayerTwoCommon.chat(sender, msg.signedContent()));
+        net.fabricmc.fabric.api.event.player.UseBlockCallback.EVENT.register((player, world, hand, hit) ->
+                hand == net.minecraft.world.InteractionHand.MAIN_HAND && player instanceof net.minecraft.server.level.ServerPlayer sp && PlayerTwoCommon.useBlock(sp, hit.getBlockPos())
+                        ? net.minecraft.world.InteractionResult.SUCCESS : net.minecraft.world.InteractionResult.PASS);
         CommandRegistrationCallback.EVENT.register((d, ctx, env) -> PlayerTwoCommon.commands(d));
     }
 }
