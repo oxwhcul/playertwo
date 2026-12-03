@@ -29,14 +29,18 @@ def wait_for(pattern, secs, start=0):
         time.sleep(1)
     return False
 
-def status():
+def status(pos):
+    """The companion nearest this arena: strays from earlier scenarios may still be alive in chunks that weren't ticking."""
     mark = len(lines); send("companion status", 1.5)
-    for l in reversed(lines[mark:]):
+    found = []
+    for l in lines[mark:]:
         m = re.search(r"@ (-?\d+), (-?\d+), (-?\d+) goal=.*? inv=\{([^}]*)\}", l)
         if m:
             inv = dict((k, int(v)) for k, v in (p.split("=") for p in m[4].split(", ") if p))
-            return int(m[2]), inv
-    return None, {}
+            found.append(((int(m[1]) - pos[0]) ** 2 + (int(m[3]) - pos[2]) ** 2, int(m[2]), inv))
+    if not found: return None, {}
+    _, y, inv = min(found, key=lambda f: f[0])
+    return y, inv
 
 # Each arena starts at x=ox. Flat ground: the top block is y=-61, so a companion on it stands at y=-60.
 def shaft(ox, blocks):
@@ -110,13 +114,14 @@ try:
         send("kill @e[type=playertwo:companion]", 2); send(f"forceload add {ox-16} -16 {ox+31} 31", 5)
         for c in cmds: send(c)
         mark = len(lines)
-        send("execute positioned %d %d %d run companion spawn" % pos, 2)
-        for c in gear: send(c)
-        if order: send("companion tell " + order)
+        here = "execute positioned %d %d %d run " % pos  # companion commands act on the one nearest this arena
+        send(here + "companion spawn", 2)
+        for c in gear: send(here + c)
+        if order: send(here + "companion tell " + order)
         t0, ok, y, inv = time.time(), False, None, {}
         while time.time() - t0 < limit and proc.poll() is None and not ok:
             time.sleep(3)
-            y, inv = status()
+            y, inv = status(pos)
             ok = passed(y, inv, "".join(lines[mark:]))
         results.append((name, ok, int(time.time() - t0), limit, f"y={y} inv={inv}"))
         print("SCENARIO", name, "PASS" if ok else "FAIL", results[-1][2], "s", flush=True)

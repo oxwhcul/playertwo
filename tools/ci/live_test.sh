@@ -14,7 +14,10 @@ LOG=$OUT/server-$MOD.log; FIFO=$(mktemp -u); mkfifo "$FIFO"
   send "forceload add -112 -112 112 112" 40
   send "companion debug on" 1
   send "companion spawn" 1
-  for _ in $(seq 1 $((MIN * 2))); do send "companion status" 30; done
+  for _ in $(seq 1 $((MIN * 2))); do
+    send "companion status" 30
+    grep -q 'step SUCCESS: Craft\[recipe=Recipe\[id=minecraft:iron_pickaxe' "$LOG" && break # nothing left to progress to
+  done
   send "companion debug trace" 3
   echo stop
 ) > "$FIFO" &
@@ -25,5 +28,5 @@ cp "$RUN/logs/playertwo-debug.log" "$OUT/debug-$MOD.log" 2>/dev/null || true
 # The run only passes if the companion got somewhere and didn't spin on a failing step.
 FAILS=$(grep -c 'step FAILED' "$LOG")
 echo "failed steps: $FAILS"
-grep -q 'minecraft:stone_pickaxe=' "$OUT/final-status-$MOD.txt" || { echo "no stone pickaxe at the end"; exit 1; }
+grep -q 'step SUCCESS: Craft\[recipe=Recipe\[id=minecraft:stone_pickaxe' "$LOG" || { echo "never made a stone pickaxe"; exit 1; } # by the end it may have worn out
 [ "$FAILS" -le 30 ] || { echo "too many failed steps"; exit 1; }
