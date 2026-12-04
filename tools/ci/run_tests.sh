@@ -47,13 +47,16 @@ MODULES="fabric-1.21.1 neoforge-1.21.1 fabric-1.20.1 forge-1.20.1"
 } > slots/all.txt
 # "[only:<regex>]" in the commit message narrows the run to the checks whose names match
 only=$(printf '%s\n' "${HEAD_MESSAGE:-}" | sed -n 's/.*\[only:\([^]]*\)\].*/\1/p' | head -1)
-awk -F'|' -v only="${only:-.}" '$1 ~ only' slots/all.txt | awk -v s="${SHARD:-1}" -v n="${SHARDS:-1}" '(NR - 1) % n == s - 1' > slots/tasks.txt
+# "[repeat:<n>]" runs each selected check n times, whether or not it passed before: for faults that only show sometimes
+repeat=$(printf '%s\n' "${HEAD_MESSAGE:-}" | sed -n 's/.*\[repeat:\([0-9]*\)\].*/\1/p' | head -1)
+export REPEAT=${repeat:-}
+awk -F'|' -v only="${only:-.}" -v n="${repeat:-0}" 'BEGIN { OFS = "|" } $1 ~ only { if (!n) print; else { name = $1; for (i = 1; i <= n; i++) { $1 = name "-run" i; print } } }' slots/all.txt | awk -v s="${SHARD:-1}" -v n="${SHARDS:-1}" '(NR - 1) % n == s - 1' > slots/tasks.txt
 touch ci-out/summary.txt
 
 run_one() {
   IFS='|' read -r name inputs cmd <<< "$1"
   key=$name-$(git -C "$ROOT" ls-files -s -- $inputs | sha256sum | cut -c1-20)
-  if grep -qxF "$key" "$ROOT/slots/known.txt"; then echo "| $name | skipped, already passed | | |" >> "$ROOT/ci-out/summary.txt"; return; fi
+  if [ -z "$REPEAT" ] && grep -qxF "$key" "$ROOT/slots/known.txt"; then echo "| $name | skipped, already passed | | |" >> "$ROOT/ci-out/summary.txt"; return; fi
   dir=$ROOT/slots/$name
   rsync -a --exclude .git --exclude /slots --exclude /ci-out --exclude run "$ROOT/" "$dir/"
   start=$(date +%s)
@@ -63,7 +66,7 @@ run_one() {
   mkdir -p "$ROOT/ci-out/$name"
   cp -r "$dir"/ci-out/. "$dir"/core/build/reports/tests "$ROOT/ci-out/$name/" 2>/dev/null
   tps=$(python3 -I "$ROOT/tools/ci/tps.py" $(find "$ROOT/ci-out/$name" -name 'server-*.log' -o -name 'scenarios-*.log'))
-  if [ $rc = 0 ]; then result=pass; case "${HEAD_MESSAGE:-}" in *"[scenario:"*) ;; *) echo "$key" >> "$ROOT/ci-out/passed.txt";; esac; else result="FAIL ($rc)"; fi
+  if [ $rc = 0 ]; then result=pass; case "${HEAD_MESSAGE:-}" in *"[scenario:"*|*"[repeat:"*) ;; *) echo "$key" >> "$ROOT/ci-out/passed.txt";; esac; else result="FAIL ($rc)"; fi
   echo "| $name | $result in ${secs}s | $tps |" >> "$ROOT/ci-out/summary.txt"
   echo "done $name: $result in ${secs}s, TPS average | worst: $tps"
   rm -rf "$dir"

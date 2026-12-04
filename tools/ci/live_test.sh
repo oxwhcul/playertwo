@@ -31,6 +31,9 @@ grep -E "Player Two @" "$LOG" | tail -1 | tee "$OUT/final-status-$MOD.txt"
 cp "$RUN/logs/playertwo-debug.log" "$OUT/debug-$MOD.log" 2>/dev/null || true
 # The run only passes if the companion got somewhere and didn't spin on a failing step.
 FAILS=$(grep -c 'step FAILED' "$LOG")
+echo "came up for air: $(grep -c 'instinct SURFACE' "$LOG"), seconds recorded in danger: $(grep -c 'diag air=' "$LOG"), deaths: $(grep -c "CompanionEntity.*died:" "$LOG")"
+grep "CompanionEntity.*died:" "$LOG" | sed 's/.*died: //'
+grep -q "CompanionEntity.*died:.*drowned" "$LOG" && { echo "it drowned"; exit 1; }
 echo "failed steps: $FAILS"
 grep -q 'step SUCCESS: Craft\[recipe=Recipe\[id=minecraft:stone_pickaxe' "$LOG" || { echo "never made a stone pickaxe"; exit 1; } # by the end it may have worn out
 [ "$FAILS" -le 30 ] || { echo "too many failed steps"; exit 1; }
