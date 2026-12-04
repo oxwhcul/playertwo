@@ -55,6 +55,7 @@ repeat=$(printf '%s\n' "${HEAD_MESSAGE:-}" | sed -n 's/.*\[repeat:\([0-9]*\)\].*
 export REPEAT=${repeat:-}
 awk -F'|' -v only="${only:-.}" -v n="${repeat:-0}" 'BEGIN { OFS = "|" } $1 ~ only { if (!n) print; else { name = $1; for (i = 1; i <= n; i++) { $1 = name "-run" i; print } } }' slots/all.txt | awk -v s="${SHARD:-1}" -v n="${SHARDS:-1}" '(NR - 1) % n == s - 1' > slots/tasks.txt
 touch ci-out/summary.txt
+[ -s slots/tasks.txt ] || [ -z "${only:-}" ] || echo "no checks on this VM match [only:$only]"
 
 run_one() {
   IFS='|' read -r name inputs cmd <<< "$1"
@@ -80,7 +81,7 @@ export -f run_one
 
 # each server defaults to a quarter of the machine's memory; cap them so several fit
 export _JAVA_OPTIONS=-Xmx$([ "$PARALLEL" -gt 2 ] && echo 2g || echo 3g)
-awk '{ printf "%s%c%d%c", $0, 0, 25600 + NR, 0 }' slots/tasks.txt | xargs -0 -n 2 -P "$PARALLEL" bash -c 'run_one "$1" "$2"' _
+awk '{ printf "%s%c%d%c", $0, 0, 25600 + NR, 0 }' slots/tasks.txt | xargs -r -0 -n 2 -P "$PARALLEL" bash -c 'run_one "$1" "$2"' _
 
 { echo "### VM ${SHARD:-1} of ${SHARDS:-1}: $PARALLEL at a time, $((SECONDS / 60)) min"; echo "| check | result | average TPS | worst TPS |"; echo "|---|---|---|---|"
   sort ci-out/summary.txt; echo; cat ci-out/*/scenarios-*.md 2>/dev/null; } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
