@@ -4,6 +4,8 @@
 # usage: run_tests.sh <parallel> [play-through minutes]     Logs land in ci-out/, passed keys in ci-out/passed.txt.
 set -u
 PARALLEL=$1; MINUTES=${2:-15}
+# "[parallel:<n>]" in the commit message: how many servers each VM runs at once
+more=$(printf '%s\n' "${HEAD_MESSAGE:-}" | sed -n 's/.*\[parallel:\([0-9]*\)\].*/\1/p' | head -1); PARALLEL=${more:-$PARALLEL}
 ROOT=$PWD; export ROOT MINUTES
 mkdir -p ci-out slots
 echo "cpus: $(nproc)"; free -h
@@ -43,6 +45,7 @@ MODULES="fabric-1.21.1 neoforge-1.21.1 fabric-1.20.1 forge-1.20.1"
   # Alone in meaning: the numbers are only comparable between runs with the same number of servers at once.
   echo "forge-perf|$SHARED compat-1.20.1 platform-forge forge-1.20.1 tools/ci/scenarios.py|env SCENARIO_SET=perf python3 tools/ci/scenarios.py forge-1.20.1 -PwithForge"
   echo "forge-client|$SHARED compat-1.20.1 platform-forge forge-1.20.1 tools/ci/client_test.sh tools/ci/clienttest|tools/ci/client_test.sh"
+  echo "forge-water|$SHARED compat-1.20.1 platform-forge forge-1.20.1 tools/ci/scenarios.py|env SCENARIO_SET=water python3 tools/ci/scenarios.py forge-1.20.1 -PwithForge"
   echo "unit|$SHARED|sh ./gradlew --no-daemon --console=plain :core:test"
 } > slots/all.txt
 # "[only:<regex>]" in the commit message narrows the run to the checks whose names match
@@ -60,7 +63,9 @@ run_one() {
   dir=$ROOT/slots/$name
   rsync -a --exclude .git --exclude /slots --exclude /ci-out --exclude run "$ROOT/" "$dir/"
   start=$(date +%s)
-  echo "start $name"
+  # each repeated copy gets its own seed (1 when not repeating)
+  case $name in *-run*) export SEED=${name##*-run} ;; *) export SEED=1 ;; esac
+  echo "start $name (seed $SEED)"
   (cd "$dir" && MC_PORT=$2 timeout 90m $cmd) > "$ROOT/ci-out/$name.out" 2>&1; rc=$?
   secs=$(($(date +%s) - start))
   mkdir -p "$ROOT/ci-out/$name"
