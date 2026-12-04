@@ -89,7 +89,7 @@ final class Survivor {
         boolean under = me.isUnderWater();
         if (under && me.getAirSupply() < me.getMaxAirSupply() * 6 / 10) surfacing = true;
         else if (!under && me.getAirSupply() >= me.getMaxAirSupply() * 9 / 10) surfacing = false;
-        return surfacing;
+        return false; // control: never goes up for air
     }
 
     /** Swim to the nearest place the head fits in air, round whatever is overhead; dig up, or teleport out, if there is none. */

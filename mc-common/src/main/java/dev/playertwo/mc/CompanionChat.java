@@ -24,10 +24,9 @@ public final class CompanionChat {
 
     static void onChat(ServerPlayer sender, String text) {
         if (sender == null || text == null) return;
-        // A command can spawn or change entities, so it must run on the server thread whichever one the chat event came on.
         Address.parse(text).ifPresent(a -> DebugLog.log("chat", "heard \"" + text + "\" on " + Thread.currentThread().getName()));
-        Address.parse(text).ifPresent(a -> sender.getServer().execute(() -> deliver(sender.getServer(), sender, a, companionOf(sender).orElse(null),
-                m -> sender.sendSystemMessage(net.minecraft.network.chat.Component.literal(m)))));
+        Address.parse(text).ifPresent(a -> deliver(sender.getServer(), sender, a, companionOf(sender).orElse(null),
+                m -> sender.sendSystemMessage(net.minecraft.network.chat.Component.literal(m))));
     }
 
     /**
